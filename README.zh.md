@@ -1,13 +1,36 @@
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="160"></p>
 
-# WinRust
+<h1 align="center">WinRust</h1>
 
 **用 Rust 编写的 Windows 外壳：比系统自带的更快、更轻。** 一批原生小程序（不用 .NET，不用 Electron）替换掉 Windows 的部件：任务栏、资源管理器、文件搜索、任务管理器，另外还有磁盘清理、磁盘占用图和图片查看器。一个安装程序全部装好，一个按钮全部卸掉。
 
 [English](README.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [Português (Brasil)](README.pt-BR.md) | **简体中文**
 
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
+  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4?style=flat-square" alt="Windows 10 | 11 x64">
+  <img src="https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/no-.NET%20%C2%B7%20Electron-6E5494?style=flat-square" alt="No .NET, no Electron">
+  <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-555?style=flat-square" alt="License">
+  <a href="https://github.com/Lemxy/WinRust/stargazers"><img src="https://img.shields.io/github/stars/Lemxy/WinRust?style=flat-square&logo=github&color=E3B341" alt="Stars"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ 下载 WinRust.exe</b></a> ·
+  <a href="#安装">安装</a> ·
+  <a href="#装了些什么">包含什么</a> ·
+  <a href="#社区">社区</a> ·
+  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
+</p>
+
 <p align="center"><img src="assets/th.jpg" alt="WinRust" width="480"></p>
 
+> [!WARNING]
 > **请先读这里。** WinRust 会关闭 Windows 搜索、隐藏任务栏，还可以把资源管理器当作外壳关掉。exe 没有代码签名，SmartScreen 会报警。安装前会创建还原点，但仍建议先在一台备用机器或虚拟机里试。
 
 ## 安装
@@ -107,6 +130,13 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 ---
 
+## 社区
+
+<p align="center">
+  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-WinRust%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord" height="42"></a>
+</p>
+<p align="center">提问、求助、想法和你的桌面配置：在 Discord 上用英语或俄语和其他用户及开发者交流。</p>
+
 ## 给开发者
 
 ### 目录结构
@@ -166,3 +196,10 @@ plugin-launcher autoupdate               (立刻检查一次更新：WinRust-upd
 ## 许可证
 
 可任选其一：[MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)。
+
+---
+
+<p align="center">
+  <img src="assets/logo.svg" alt="" width="42"><br>
+  <sub>用 Rust 打造 · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">报告问题</a> · 如果 WinRust 对你有用，请点个 Star</sub>
+</p>

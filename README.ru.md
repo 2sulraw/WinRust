@@ -5,25 +5,48 @@
 <p align="center"><b>Windows без лишнего.</b><br>Панель задач, Проводник, поиск файлов и диспетчер задач, переписанные на Rust: нативно, компактно и быстро.</p>
 
 <p align="center">
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
+  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4?style=flat-square" alt="Windows 10 | 11 x64">
+  <img src="https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/no-.NET%20%C2%B7%20Electron-6E5494?style=flat-square" alt="No .NET, no Electron">
+  <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-555?style=flat-square" alt="License">
+  <a href="https://github.com/Lemxy/WinRust/stargazers"><img src="https://img.shields.io/github/stars/Lemxy/WinRust?style=flat-square&logo=github&color=E3B341" alt="Stars"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ Скачать WinRust.exe</b></a> ·
   <a href="#установка">Установка</a> ·
   <a href="#что-ставится">Что внутри</a> ·
-  <a href="#сообщество">Сообщество</a>
+  <a href="#сообщество">Сообщество</a> ·
+  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
 </p>
 
 <p align="center"><a href="README.md">English</a> | <b>Русский</b> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a></p>
 
 ![Панель WinRust с меню настроек, тема «Рубин»](docs/screenshots/taskbar.webp)
 
+> [!WARNING]
 > **Сначала прочитайте.** WinRust отключает поиск Windows, прячет панель задач и может отключить Проводник как оболочку. Exe не подписан, поэтому SmartScreen покажет предупреждение. Перед установкой создаётся точка восстановления, но сначала попробуйте на запасной машине или в виртуалке.
 
 ## Почему WinRust
 
-- **Быстро.** Окно папки открывается за 60 мс вместо 420 мс, поиск по всему диску C: занимает 45 мс ([замеры](#бенчмарк)).
-- **Легко.** Вся оболочка занимает 46 МБ памяти, explorer.exe занимал 366 МБ.
-- **Нативно.** Небольшие Win32-программы: без .NET и без Electron.
-- **Обратимо.** Каждое значение сохраняется до изменения и возвращается при удалении. Одна кнопка убирает всё.
-- **Под себя.** Восемь стилей («Рубин», «Терминал», «Плавающий док», Windows 98 и другие), любой цвет, панель у любого края, English, Русский, 日本語 или Português.
+<table>
+<tr>
+<td width="33%" valign="top">⚡ <b>Быстро</b><br>Окно папки открывается за 60 мс вместо 420 мс, поиск по всему диску C: занимает 45 мс (<a href="#бенчмарк">замеры</a>).</td>
+<td width="33%" valign="top">🪶 <b>Легко</b><br>Вся оболочка занимает 46 МБ памяти, explorer.exe занимал 366 МБ.</td>
+<td width="33%" valign="top">🦀 <b>Нативно</b><br>Небольшие Win32-программы: без .NET и без Electron.</td>
+</tr>
+<tr>
+<td width="33%" valign="top">↩️ <b>Обратимо</b><br>Каждое значение сохраняется до изменения и возвращается при удалении. Одна кнопка убирает всё.</td>
+<td width="33%" valign="top">🎨 <b>Под себя</b><br>Восемь стилей («Рубин», «Терминал», «Плавающий док», Windows 98 и другие), любой цвет, панель у любого края, English, Русский, 日本語 или Português.</td>
+<td width="33%" valign="top">💬 <b>Вместе</b><br>Помощь, идеи и сетапы на русском и английском в <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
+</tr>
+</table>
 
 ## Как выглядит
 
@@ -131,6 +154,11 @@
 
 ## Сообщество
 
+<p align="center">
+  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-WinRust%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord" height="42"></a>
+</p>
+<p align="center">Вопросы, помощь, идеи и ваши сетапы: общайтесь с другими пользователями и разработчиком на русском и английском.</p>
+
 - **Нашли баг или хотите фичу?** [Откройте issue](https://github.com/Lemxy/WinRust/issues/new). Укажите версию Windows и какие плагины стоят; если дело в установщике, приложите конец `%ProgramData%\plugin-launcher\install.log`. Писать можно по-русски.
 - **Pull request'ы приветствуются.** Один PR: одно исправление или одна фича, собранные и проверенные (`cargo test --workspace`). Большие PR, где смешано много всего, сложно проверить, их закрывают.
 - **Переводы** живут в коде: макросы `t!` / `tf!` в `common/`. Новый язык добавляется туда и в каждый текст.
@@ -196,3 +224,10 @@ plugin-launcher autoupdate               (проверить обновлени�
 ## Лицензия
 
 Код распространяется по выбору пользователя на условиях [MIT](LICENSE-MIT) или [Apache-2.0](LICENSE-APACHE).
+
+---
+
+<p align="center">
+  <img src="assets/logo.svg" alt="" width="42"><br>
+  <sub>Сделано на Rust · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">Сообщить о баге</a> · Поставьте звезду, если WinRust пригодился</sub>
+</p>
