@@ -146,6 +146,26 @@ static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsiz
 
 /// The Recycle Bin's shell address: the name of its row on the desktop.
 const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+fn is_bin(p: &std::path::Path) -> bool { p.file_name().is_some_and(|n| n == BIN) }
+/// Whether the bin holds anything: 0 not known yet, 1 empty, 2 full. Asked off the UI thread (a big bin is slow to count).
+static BIN_FULL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static BIN_ASKING: AtomicBool = AtomicBool::new(false);
+thread_local! { static BIN_SHOWN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+/// The desktop's 2 s timer: the bin icon turns empty / full when its contents change, whoever emptied or filled it.
+fn follow_bin(list: HWND) {
+    if !BIN_ASKING.swap(true, Relaxed) {
+        std::thread::spawn(|| {
+            use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
+            let mut q = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, i64Size: 0, i64NumItems: 0 };
+            if unsafe { SHQueryRecycleBinW(ptr::null(), &mut q) } >= 0 { BIN_FULL.store(if q.i64NumItems > 0 { 2 } else { 1 }, Relaxed); }
+            BIN_ASKING.store(false, Relaxed);
+        });
+    }
+    let now = BIN_FULL.load(Relaxed);
+    if now == 0 || BIN_SHOWN.replace(now) == now { return; }
+    let i = ST.with_borrow_mut(|st| st.rows.iter_mut().position(|r| r.name == BIN).inspect(|&i| st.rows[i].icon = -1));
+    if let Some(i) = i { put(list, LVM_REDRAWITEMS, i, i as isize); }
+}
 struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool } // time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index
 
 /// Back / forward trail of visited folders (one for the whole window, not per tab).
@@ -389,7 +409,7 @@ unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
         },
         _ => p,
     };
-    if p.file_name().is_some_and(|n| n == BIN) { let _ = std::process::Command::new("explorer.exe").arg("shell:RecycleBinFolder").spawn(); }
+    if is_bin(&p) { let _ = std::process::Command::new("explorer.exe").arg("shell:RecycleBinFolder").spawn(); }
     else if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
     else if is_dir { load(h, p) }
     else if sh::is_portable(&p) { let _ = sh::open_portable(h, &p); } // a file on a phone: the shell copies it out and opens it
@@ -710,11 +730,14 @@ pub fn cur_dir() -> PathBuf { ST.with_borrow(|st| st.dir.clone()) }
 
 /// System image-list index. Extension-based (no disk access) except for files that carry their own icon.
 fn icon_of(p: &PathBuf, dir: bool) -> i32 {
-    if p.file_name().is_some_and(|n| n == BIN) {
-        let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
-        // shortcut: the icon is taken once, empty or full; it does not change while the desktop is open
-        unsafe { SHGetFileInfoW(w(BIN).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) };
-        return fi.iIcon;
+    if is_bin(p) {
+        use windows_sys::Win32::UI::Shell::{SHGSI_SYSICONINDEX, SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL, SHGetStockIconInfo};
+        let mut si: SHSTOCKICONINFO = unsafe { std::mem::zeroed() };
+        si.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
+        // the stock empty / full bin by what follow_bin last saw; not known yet: empty
+        let id = if BIN_FULL.load(Relaxed) == 2 { SIID_RECYCLERFULL } else { SIID_RECYCLER };
+        unsafe { SHGetStockIconInfo(id, SHGSI_SYSICONINDEX, &mut si) };
+        return si.iSysImageIndex;
     }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
@@ -1513,7 +1536,7 @@ mod sh {
             let mut ht: super::LVHITTESTINFO = unsafe { std::mem::zeroed() };
             ht.pt = p;
             let i = super::put(list, super::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
-            let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| r.dir && !r.hdr).map(|r| st.dir.join(&r.name)));
+            let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| (r.dir || r.name == super::BIN) && !r.hdr).map(|r| st.dir.join(&r.name)));
             // a folder that is being dragged is no target for itself
             let row = row.filter(|t| !self.dragged.borrow().contains(t));
             self.light(if row.is_some() { i } else { -1 });
@@ -1544,6 +1567,7 @@ mod sh {
             unsafe {
                 *e = match to {
                     None => DROPEFFECT_NONE,
+                    Some(to) if super::is_bin(&to) => DROPEFFECT_MOVE,
                     Some(to) if copies(k, self.dragged.borrow().first(), &to) => DROPEFFECT_COPY,
                     Some(_) => DROPEFFECT_MOVE,
                 }
@@ -1579,6 +1603,13 @@ mod sh {
                 return Ok(());
             };
             let paths = hdrop_paths(o.ok()?)?;
+            if super::is_bin(&to) {
+                // onto the Recycle Bin icon: into the bin, undoable, like Explorer
+                unsafe { *e = DROPEFFECT_MOVE };
+                let _ = fileop(self.main as *mut c_void, Op::Delete, &paths, &to);
+                unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
+                return Ok(());
+            }
             let copy = copies(k, paths.first(), &to);
             let paths = to_do(paths, &to, copy);
             if paths.is_empty() {
@@ -1806,9 +1837,10 @@ mod desk {
         ht.pt = pt;
         let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
         if tgt >= 0 && !sel.contains(&(tgt as usize)) {
-            let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir).map(|r| st.dir.join(&r.name)));
+            let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir || r.name == BIN).map(|r| st.dir.join(&r.name)));
             if let Some(t) = target {
-                let _ = sh::fileop(h as _, sh::Op::Move, &paths, &t);
+                let op = if is_bin(&t) { sh::Op::Delete } else { sh::Op::Move }; // onto the Recycle Bin icon: into the bin
+                let _ = sh::fileop(h as _, op, &paths, &t);
                 let _ = dir;
                 unsafe { PostMessageW(h, WM_APP, 0, 0) }; // reload: the moved icons are gone from here
                 return true;
@@ -2368,6 +2400,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let list = ST.with_borrow(|st| st.list);
                 if set_desktop_spacing(list) { reload(h); }
                 desk::check_live(list);
+                follow_bin(list);
                 0
             }
             // Alt+F4 on the desktop or its icon list (Windows passes it up to us) ends up here. Like Explorer's desktop it
