@@ -73,7 +73,6 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 | **rust-settings** | 用 Rust 写的设置：显示（分辨率、刷新率）、声音（音量）、电源计划和驱动器空间、按应用调音量和选设备、夜间模式、拖动排列显示器、网络适配器、每个适配器上的 Wi-Fi（密码或 802.1X）、VPN 和代理、移动热点（名称、密码）、蓝牙、应用、Windows 更新、磁盘清理、主题、关于 | 除了一个文件和一个快捷方式，什么都不改。Win+I 和栏上的菜单会打开这个窗口而不是 Windows 设置（只有少数罕见页面仍然打开系统自带的） |
 | **debloat** | 关闭：遥测、诊断、Copilot、Recall、开始菜单广告、后台 Edge | 服务和注册表策略；旧值会被保存，卸载时还原。**仅命令行：** `install debloat --yes` |
 | **purge** | 像 Tiny11 那样移除捆绑的垃圾：Clipchamp、新闻、天气、Xbox 覆盖层、Teams、Cortana、小组件、Skype 等等，外加遥测任务 | **不可逆，无法撤销。** 应用会对所有用户和镜像一并移除；应用商店、设置、开始菜单和运行库保留。先运行 `purge.exe`：它只列出清单。**仅命令行：** `install purge --yes`（OneDrive 和 Edge：`purge.exe --apply --onedrive --edge`） |
-| chrome-rs | 一个浏览器 | 暂时还不能安装 |
 
 每一处改动都是可逆的：卸载会把原来的值放回去。
 

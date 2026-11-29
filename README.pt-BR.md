@@ -73,7 +73,6 @@ Na desinstalação, o `rust-explorer` restaura os valores de inicialização dos
 | **rust-settings** | Configurações em Rust: tela (resolução, taxa de atualização), som (volume), plano de energia e espaço nas unidades, volume por app e escolha de dispositivo, luz noturna, disposição das telas por arrastar, adaptadores de rede, Wi-Fi em qualquer adaptador (senha ou 802.1X), VPN e proxy, hotspot móvel (nome, senha), Bluetooth, apps, Windows Update, limpeza de disco, tema, sobre | Nada, além do arquivo e de um atalho. Win+I e os menus da barra abrem esta janela no lugar das Configurações do Windows (só algumas páginas raras ainda abrem as do sistema) |
 | **debloat** | Desativa: telemetria, diagnósticos, Copilot, Recall, anúncios no Iniciar, Edge em segundo plano | Serviços e políticas de registro; os valores antigos são salvos e restaurados na desinstalação. **Somente linha de comando:** `install debloat --yes` |
 | **purge** | Remove o lixo pré-instalado como o Tiny11 faz: Clipchamp, Notícias, Clima, sobreposições do Xbox, Teams, Cortana, Widgets, Skype e mais, além de tarefas de telemetria | **IRREVERSÍVEL, sem desfazer.** Os apps são removidos para todos os usuários e da imagem; a Store, as Configurações, o Iniciar e os runtimes ficam. Execute o `purge.exe` primeiro: ele só lista. **Somente linha de comando:** `install purge --yes` (OneDrive e Edge: `purge.exe --apply --onedrive --edge`) |
-| chrome-rs | Um navegador | Ainda não instalável |
 
 Toda alteração é reversível: desinstalar devolve os valores que existiam antes.
 

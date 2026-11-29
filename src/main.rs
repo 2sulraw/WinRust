@@ -168,7 +168,6 @@ const PLUGINS: &[Plugin] = &[
         bulk: false, // destructive and permanent: only on request, never as part of "install everything"
         glyph: "\u{E74D}", // delete
     },
-    Plugin { name: "chrome-rs", desc: Tr("Браузер на Rust. Установка пока недоступна (заглушка).", "A browser in Rust. Installation is not available yet (placeholder).", "Rust 製のブラウザー。インストールはまだ利用できません (プレースホルダー)。", "Um navegador em Rust. A instalação ainda não está disponível (provisório).", "用 Rust 写的浏览器。暂时还不能安装（占位）。"), warn: Tr("", "", "", "", ""), installed: || false, actions: None, settings: false, bulk: true, glyph: "\u{E774}" }, // globe
 ];
 
 static BUSY: AtomicBool = AtomicBool::new(false);
