@@ -19,6 +19,8 @@ mod quick;
 mod script;
 #[path = "../signed.rs"]
 mod signed;
+#[path = "../store_win.rs"]
+mod store_win;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -318,7 +320,7 @@ unsafe fn refresh(h: HWND) {
     let hw = h as isize;
     let mods = st(|s| s.mods.clone());
     std::thread::spawn(move || {
-        let mut res = quick::answers(&q, &mods, winrust_common::proc::list, store_catalog);
+        let mut res = quick::answers(&q, &mods, winrust_common::proc::list);
         res.extend(ask(&q));
         if QUERY_SEQ.load(SeqCst) == seq {
             *ANSWER.lock().unwrap() = Some((seq, res));
@@ -418,6 +420,7 @@ const WM_MODGOT: u32 = WM_APP + 10;
 /// byte for byte the copy the moderator signed; scripts must compile. Startup programs and the script's top level run at once.
 unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
     use winrust_common::{mods::{self, Mod}, t, tf};
+    store_win::refresh(); // the download is over: the store's button stops saying "Downloading"
     let Some(text) = text else {
         return note(&tf!("Не удалось скачать мод {file}. Проверьте подключение к интернету.", "Could not download the mod {file}. Check the internet connection.", ja: "MOD {file} をダウンロードできませんでした。インターネット接続を確認してください。", pt: "Não foi possível baixar o mod {file}. Verifique a conexão com a internet.", zh: "无法下载模组 {file}。请检查网络连接。"), MB_ICONERROR);
     };
@@ -454,6 +457,7 @@ unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
         }
         Err(e) => note(&e, MB_ICONERROR),
     }
+    store_win::refresh();
 }
 
 /// The `startup` lines: at the card's own start (logon) and when their mod is installed.
@@ -514,6 +518,7 @@ unsafe fn quick_act(h: HWND, act: &str) {
                     note(&e, MB_ICONERROR);
                 }
                 load_mods(h);
+                store_win::refresh();
             }
         }
         return;
@@ -524,6 +529,8 @@ unsafe fn quick_act(h: HWND, act: &str) {
         run_mod_cmd(cmd);
     } else if let Some(pid) = act.strip_prefix("kill:").and_then(|p| p.parse().ok()) {
         winrust_common::proc::kill(pid);
+    } else if act == "store" {
+        store_win::open(h);
     } else if act == "mods" {
         if let Some(d) = winrust_common::mods::dir() {
             let _ = fs::create_dir_all(&d);
@@ -752,10 +759,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_HOTKEY if wp == 3 => {
-            // id 3: the topbar's Start opens the mod store: the card with "mods " typed in
-            show(h, false);
-            st(|s| s.text = "mods ".encode_utf16().collect());
-            text_changed(h);
+            store_win::open(h); // id 3: the topbar's Start banner opens the mod store window
             0
         }
         WM_HOTKEY => {
@@ -1432,7 +1436,7 @@ struct View {
     scale: f32,
     fonts: [isize; 5],
     text: Vec<u16>,
-    rows: Vec<(String, String, isize, String, Option<(bool, bool)>)>, // title, subtitle, icon, glyph (instant rows), store card (install?, checked?)
+    rows: Vec<(String, String, isize, String)>, // title, subtitle, icon, glyph (instant rows)
     total: usize,
     sel_f: f32,
     caret: bool,
@@ -1671,8 +1675,7 @@ unsafe fn paint(h: HWND) {
         text: s.text.clone(),
         rows: s.results.iter().enumerate().skip(s.top).take(MAX_ROWS).map(|(i, p)| {
             let (a, b) = if s.run { run_labels(p, s.run_src.get(i).copied()) } else { labels(p) };
-            let q = quick::split(p);
-            (a, b, s.icons.get(p).copied().unwrap_or(0), q.map_or(String::new(), |q| q.2.to_string()), q.and_then(|q| quick::store_act(q.3)).map(|(add, ok, _)| (add, ok)))
+            (a, b, s.icons.get(p).copied().unwrap_or(0), quick::split(p).map_or(String::new(), |q| q.2.to_string()))
         }).collect(),
         total: s.results.len(),
         sel_f: s.sel_f,
@@ -1793,7 +1796,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         return;
     }
 
-    for (i, (name, sub, icon, glyph, card)) in v.rows.iter().enumerate() {
+    for (i, (name, sub, icon, glyph)) in v.rows.iter().enumerate() {
         let y0 = rows_top + (i as f32 * row_h) as i32;
         let isz = p(28);
         if !glyph.is_empty() {
@@ -1801,10 +1804,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         } else if *icon != 0 {
             DrawIconEx(dc, p(PAD + 16), y0 + (row_h as i32 - isz) / 2, *icon as _, isz, isz, 0, null_mut(), DI_NORMAL);
         }
-        let (left, mut right) = (p(PAD + 16 + 28 + 14), w - p(PAD + 14));
-        if let Some((add, ok)) = card {
-            right = store_card(dc, v, w, y0, row_h as i32, *add, *ok);
-        }
+        let (left, right) = (p(PAD + 16 + 28 + 14), w - p(PAD + 14));
         text(dc, v.fonts[F_NAME], c_text(), RECT { left, top: y0 + p(7), right, bottom: y0 + p(29) }, name, DT_SINGLELINE | DT_END_ELLIPSIS);
         text(dc, v.fonts[F_PATH], c_dim(), RECT { left, top: y0 + p(29), right, bottom: y0 + p(47) }, sub, DT_SINGLELINE | DT_END_ELLIPSIS);
     }
@@ -1842,27 +1842,6 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
             text(dc, v.fonts[F_PATH], c, RECT { left: l + pad + p(12), top: y0, right: l + mw - pad, bottom: y0 + ih }, label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }
-}
-
-/// A mod store row's right end: the "checked by a moderator" badge over an Install / Remove button. Returns where the
-/// row's own text must stop.
-unsafe fn store_card(dc: HDC, v: &View, w: i32, y0: i32, row_h: i32, add: bool, ok: bool) -> i32 {
-    use winrust_common::t;
-    let s = v.scale;
-    let p = |x: i32| (x as f32 * s).round() as i32;
-    let (bw, bh) = (p(108), p(26));
-    let (bl, bt) = (w - p(PAD + 14) - bw, y0 + (row_h - bh) / 2 + p(6));
-    let mut g: *mut GpGraphics = null_mut();
-    GdipCreateFromHDC(dc, &mut g);
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    round_rect(g, bl as f32, bt as f32, bw as f32, bh as f32, bh as f32 / 2.0, if add { c_accent() } else { c_menu_bg() });
-    GdipDeleteGraphics(g);
-    let label = if add { t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装") } else { t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除") };
-    text(dc, v.fonts[F_HINT], if add { c_bg() } else { c_text() }, RECT { left: bl, top: bt, right: bl + bw, bottom: bt + bh }, label, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-    let badge = if ok { t!("✓ Проверено модератором", "✓ Checked by a moderator", ja: "✓ モデレーター確認済み", pt: "✓ Verificado por moderador", zh: "✓ 已审核") } else { t!("Не проверено", "Not checked", ja: "未確認", pt: "Não verificado", zh: "未审核") };
-    let top = RECT { left: bl - p(220), top: y0 + p(2), right: bl + bw, bottom: bt - p(2) };
-    text(dc, v.fonts[F_HINT], if ok { c_accent() } else { c_faint() }, top, badge, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
-    bl - p(12)
 }
 
 fn kill_search_host() {

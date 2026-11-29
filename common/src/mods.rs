@@ -101,21 +101,22 @@ fn key(k: &str) -> Option<u32> {
 pub const STORE: &str = "https://raw.githubusercontent.com/Lemxy/WinRust/main/mods/";
 pub const HOWTO: &str = "https://github.com/Lemxy/WinRust/blob/main/mods/README.md";
 
-/// One line of `mods/index.txt`: `file.txt | Name | What it does`.
-#[derive(Debug, PartialEq, Clone)]
+/// One line of `mods/index.txt`: `file.txt | Name | What it does | Author` (author optional).
+#[derive(Debug, PartialEq, Clone, Default)]
 pub struct Entry {
     pub file: String,
     pub name: String,
     pub desc: String,
+    pub author: String,
 }
 
 pub fn parse_index(text: &str) -> Vec<Entry> {
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter_map(|l| {
-            let mut p = l.splitn(3, '|').map(str::trim);
-            let (file, name, desc) = (p.next()?, p.next()?, p.next().unwrap_or(""));
-            (safe_file(file) && !name.is_empty()).then(|| Entry { file: file.into(), name: name.into(), desc: desc.into() })
+            let mut p = l.splitn(4, '|').map(str::trim);
+            let (file, name, desc, author) = (p.next()?, p.next()?, p.next().unwrap_or(""), p.next().unwrap_or(""));
+            (safe_file(file) && !name.is_empty()).then(|| Entry { file: file.into(), name: name.into(), desc: desc.into(), author: author.into() })
         })
         .collect()
 }
@@ -178,8 +179,9 @@ mod tests {
 
     #[test]
     fn index_lines() {
-        let e = parse_index("# file | name | what\nterminal.txt | Terminal | Win+Shift+T\n../x.txt | Bad | x\nnet.txt|Net\nnoname.txt |\n");
-        assert_eq!(e, vec![Entry { file: "terminal.txt".into(), name: "Terminal".into(), desc: "Win+Shift+T".into() }, Entry { file: "net.txt".into(), name: "Net".into(), desc: "".into() }]);
+        let e = parse_index("# file | name | what\nterminal.txt | Terminal | Win+Shift+T | Lemxy\n../x.txt | Bad | x\nnet.txt|Net\nnoname.txt |\n");
+        let ent = |f: &str, n: &str, d: &str, a: &str| Entry { file: f.into(), name: n.into(), desc: d.into(), author: a.into() };
+        assert_eq!(e, vec![ent("terminal.txt", "Terminal", "Win+Shift+T", "Lemxy"), ent("net.txt", "Net", "", "")]);
         assert!(!safe_file("a/b.txt") && !safe_file(".txt") && !safe_file("a.exe"));
         assert!(safe_file("date-stamp.rhai") && !safe_file(".rhai"));
     }
