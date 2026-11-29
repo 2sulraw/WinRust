@@ -120,9 +120,10 @@ pub fn parse_index(text: &str) -> Vec<Entry> {
         .collect()
 }
 
-/// A plain `name.txt`: the file name from the catalog becomes a path, so no folders, no `..`.
+/// A plain `name.txt` (command mod) or `name.rhai` (script mod): the file name from the catalog becomes a path, so no
+/// folders, no `..`.
 pub fn safe_file(f: &str) -> bool {
-    f.strip_suffix(".txt").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    f.strip_suffix(".txt").or_else(|| f.strip_suffix(".rhai")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
 /// A text file over HTTPS with the curl.exe that ships with Windows 10 1803+ (no window, 15 s at most).
@@ -141,10 +142,11 @@ pub fn installed(file: &str) -> bool {
     safe_file(file) && dir().is_some_and(|d| d.join(file).is_file())
 }
 
-/// Saves a downloaded mod. Refused when it has no line a mod can use (a 404 page, a typo).
+/// Saves a downloaded mod. A command mod is refused when it has no line a mod can use (a 404 page, a typo); a script mod
+/// is checked by the caller (it compiles it) before this.
 pub fn install(file: &str, text: &str) -> Result<Vec<Mod>, String> {
     let mods = parse(text);
-    if !safe_file(file) || mods.is_empty() {
+    if !safe_file(file) || (mods.is_empty() && !file.ends_with(".rhai")) {
         return Err(format!("{file}: not a mod"));
     }
     let d = dir().ok_or("no APPDATA")?;
@@ -179,6 +181,7 @@ mod tests {
         let e = parse_index("# file | name | what\nterminal.txt | Terminal | Win+Shift+T\n../x.txt | Bad | x\nnet.txt|Net\nnoname.txt |\n");
         assert_eq!(e, vec![Entry { file: "terminal.txt".into(), name: "Terminal".into(), desc: "Win+Shift+T".into() }, Entry { file: "net.txt".into(), name: "Net".into(), desc: "".into() }]);
         assert!(!safe_file("a/b.txt") && !safe_file(".txt") && !safe_file("a.exe"));
+        assert!(safe_file("date-stamp.rhai") && !safe_file(".rhai"));
     }
 
     /// The repository's catalog: every mod file is listed, every listed file exists and is a real mod (checked on every PR).
@@ -186,12 +189,12 @@ mod tests {
     fn repo_catalog_matches_files() {
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
         let idx = parse_index(&std::fs::read_to_string(d.join("index.txt")).unwrap());
-        let mut files: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".txt") && n != "index.txt").collect();
+        let mut files: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| (n.ends_with(".txt") || n.ends_with(".rhai")) && n != "index.txt" && n != "verified.txt").collect();
         files.sort();
         let mut listed: Vec<String> = idx.iter().map(|e| e.file.clone()).collect();
         listed.sort();
         assert_eq!(files, listed, "mods/index.txt must list exactly the mod files");
-        for f in files {
+        for f in files.iter().filter(|f| f.ends_with(".txt")) {
             assert!(!parse(&std::fs::read_to_string(d.join(&f)).unwrap()).is_empty(), "{f} has no hotkey / command / startup line");
         }
     }

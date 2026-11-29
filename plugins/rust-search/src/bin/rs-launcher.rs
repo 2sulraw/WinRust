@@ -15,6 +15,10 @@ mod regsweep;
 mod run;
 #[path = "../quick.rs"]
 mod quick;
+#[path = "../script.rs"]
+mod script;
+#[path = "../signed.rs"]
+mod signed;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -133,6 +137,7 @@ struct St {
     programs: Vec<String>,  // what Run can start by name (PATH, App Paths): read when Run mode opens
     mods: Vec<winrust_common::mods::Mod>, // the user's mods, re-read on every open
     mod_keys: Vec<String>,  // command of each registered mod hotkey (hotkey id = MOD_KEY0 + index)
+    scripts: Vec<(std::path::PathBuf, std::time::SystemTime, Option<std::sync::Arc<script::Script>>)>, // loaded script mods (None: failed)
 }
 thread_local!(static ST: RefCell<St> = RefCell::new(St::default()));
 
@@ -380,33 +385,66 @@ unsafe fn start_cmd(line: &str, admin: bool) -> bool {
     false
 }
 
-/// The store's catalog, downloaded at most every 10 minutes (each keystroke asks again). Worker threads only.
-fn store_catalog() -> Option<Vec<winrust_common::mods::Entry>> {
-    static CACHE: std::sync::Mutex<Option<(Instant, Vec<winrust_common::mods::Entry>)>> = std::sync::Mutex::new(None);
-    if let Some((_, list)) = CACHE.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed().as_secs() < 600) {
-        return Some(list.clone());
-    }
-    let list = winrust_common::mods::catalog()?;
-    *CACHE.lock().unwrap() = Some((Instant::now(), list.clone()));
-    Some(list)
+// What the moderator signed: file → SHA-256 of the checked copy (filled by store_catalog, read when installing).
+static CHECKED: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// The store's catalog with each mod's "checked by a moderator" mark, downloaded at most every 10 minutes (each keystroke
+/// asks again). Worker threads only. A missing or wrongly signed verified list just leaves every mod unchecked.
+fn store_catalog() -> Option<Vec<(winrust_common::mods::Entry, bool)>> {
+    use winrust_common::mods;
+    static CACHE: std::sync::Mutex<Option<(Instant, Vec<mods::Entry>)>> = std::sync::Mutex::new(None);
+    let cached = CACHE.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed().as_secs() < 600).map(|(_, l)| l.clone());
+    let list = match cached {
+        Some(l) => l,
+        None => {
+            let l = mods::catalog()?;
+            let signed = mods::fetch(&format!("{}verified.txt", mods::STORE))
+                .zip(mods::fetch(&format!("{}verified.sig", mods::STORE)))
+                .and_then(|(t, s)| signed::verified(t.as_bytes(), &s, signed::KEY))
+                .unwrap_or_default();
+            *CHECKED.lock().unwrap() = Some(signed.into_iter().map(|(h, f)| (f, h)).collect());
+            *CACHE.lock().unwrap() = Some((Instant::now(), l.clone()));
+            l
+        }
+    };
+    let checked = CHECKED.lock().unwrap().clone().unwrap_or_default();
+    Some(list.into_iter().map(|e| { let ok = checked.contains_key(&e.file); (e, ok) }).collect())
 }
 
-// A mod file downloaded by a worker thread: lParam = Box<(file name, text or None)>.
+// A mod file downloaded by a worker thread: lParam = Box<(file name, checked mark of its row, text or None)>.
 const WM_MODGOT: u32 = WM_APP + 10;
 
-/// Store: shows what the downloaded mod will do and saves it when the user agrees; its startup programs start at once.
-unsafe fn mod_got(h: HWND, file: &str, text: Option<String>) {
+/// Store: shows what the downloaded mod is and does and saves it when the user agrees. A mod marked as checked must be
+/// byte for byte the copy the moderator signed; scripts must compile. Startup programs and the script's top level run at once.
+unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
     use winrust_common::{mods::{self, Mod}, t, tf};
     let Some(text) = text else {
         return note(&tf!("Не удалось скачать мод {file}. Проверьте подключение к интернету.", "Could not download the mod {file}. Check the internet connection.", ja: "MOD {file} をダウンロードできませんでした。インターネット接続を確認してください。", pt: "Não foi possível baixar o mod {file}. Verifique a conexão com a internet.", zh: "无法下载模组 {file}。请检查网络连接。"), MB_ICONERROR);
     };
-    let what: Vec<String> = mods::parse(&text).iter().map(|m| match m {
-        Mod::Hotkey { cmd, .. } => format!("{}  {cmd}", t!("клавиши:", "hotkey:", ja: "ホットキー:", pt: "atalho:", zh: "快捷键：")),
-        Mod::Command { name, cmd } => format!("{} {name}  →  {cmd}", t!("команда:", "command:", ja: "コマンド:", pt: "comando:", zh: "命令：")),
-        Mod::Startup { name, cmd } => format!("{} {name}  →  {cmd}", t!("при входе:", "at logon:", ja: "ログオン時:", pt: "ao entrar:", zh: "登录时：")),
-    }).collect();
-    let ask = tf!("Установить мод {file}?\n\nОн запускает с вашими обычными правами:\n{}", "Install the mod {file}?\n\nIt runs, with your normal rights:\n{}", ja: "MOD {file} をインストールしますか?\n\n通常の権限で次を実行します:\n{}", pt: "Instalar o mod {file}?\n\nEle executa, com seus direitos normais:\n{}", zh: "安装模组 {file}？\n\n它会以你的普通权限运行：\n{}", what.join("\n"));
-    if ask_box(h, &ask, MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if checked && CHECKED.lock().unwrap().as_ref().and_then(|c| c.get(file).cloned()) != Some(signed::sha256_hex(text.as_bytes())) {
+        return note(&tf!("Мод {file} изменён после проверки модератором и не будет установлен.", "The mod {file} changed after the moderator checked it and will not be installed.", ja: "MOD {file} はモデレーターの確認後に変更されているため、インストールしません。", pt: "O mod {file} mudou depois da verificação do moderador e não será instalado.", zh: "模组 {file} 在审核后被修改过，不会安装。"), MB_ICONERROR);
+    }
+    let mark = if checked {
+        t!("✓ Проверено модератором WinRust", "✓ Checked by a WinRust moderator", ja: "✓ WinRust モデレーターが確認済み", pt: "✓ Verificado por um moderador da WinRust", zh: "✓ 已由 WinRust 审核员审核")
+    } else {
+        t!("⚠ Не проверено модератором: ставьте, только если доверяете автору", "⚠ Not checked by a moderator: install only if you trust the author", ja: "⚠ モデレーター未確認: 作者を信頼できる場合のみインストールしてください", pt: "⚠ Não verificado por um moderador: instale só se confiar no autor", zh: "⚠ 未经审核：仅在信任作者时安装")
+    };
+    let body = if file.ends_with(".rhai") {
+        if let Err(e) = script::check(&text, &host()) {
+            return note(&tf!("Мод {file} содержит ошибку:\n{e}", "The mod {file} has an error:\n{e}", ja: "MOD {file} にエラーがあります:\n{e}", pt: "O mod {file} tem um erro:\n{e}", zh: "模组 {file} 有错误：\n{e}"), MB_ICONERROR);
+        }
+        let head = |k| script::header(&text, k).unwrap_or("").to_string();
+        tf!("{}\nАвтор: {}\n{}\n\nСкрипт-мод: работает в песочнице WinRust, не может запускать программы и менять файлы.", "{}\nAuthor: {}\n{}\n\nScript mod: runs in the WinRust sandbox, cannot start programs or change files.", ja: "{}\n作者: {}\n{}\n\nスクリプト MOD: WinRust のサンドボックスで動作し、プログラムの起動やファイルの変更はできません。", pt: "{}\nAutor: {}\n{}\n\nMod de script: roda na sandbox da WinRust, não pode iniciar programas nem alterar arquivos.", zh: "{}\n作者：{}\n{}\n\n脚本模组：在 WinRust 沙盒中运行，不能启动程序或修改文件。", head("name"), head("author"), head("description"))
+    } else {
+        let what: Vec<String> = mods::parse(&text).iter().map(|m| match m {
+            Mod::Hotkey { cmd, .. } => format!("{}  {cmd}", t!("клавиши:", "hotkey:", ja: "ホットキー:", pt: "atalho:", zh: "快捷键：")),
+            Mod::Command { name, cmd } => format!("{} {name}  →  {cmd}", t!("команда:", "command:", ja: "コマンド:", pt: "comando:", zh: "命令：")),
+            Mod::Startup { name, cmd } => format!("{} {name}  →  {cmd}", t!("при входе:", "at logon:", ja: "ログオン時:", pt: "ao entrar:", zh: "登录时：")),
+        }).collect();
+        tf!("Он запускает с вашими обычными правами:\n{}", "It runs, with your normal rights:\n{}", ja: "通常の権限で次を実行します:\n{}", pt: "Ele executa, com seus direitos normais:\n{}", zh: "它会以你的普通权限运行：\n{}", what.join("\n"))
+    };
+    let ask = tf!("Установить мод {file}?\n\n{mark}\n\n{body}", "Install the mod {file}?\n\n{mark}\n\n{body}", ja: "MOD {file} をインストールしますか?\n\n{mark}\n\n{body}", pt: "Instalar o mod {file}?\n\n{mark}\n\n{body}", zh: "安装模组 {file}？\n\n{mark}\n\n{body}");
+    if ask_box(h, &ask, MB_YESNO | if checked { MB_ICONQUESTION } else { MB_ICONWARNING }) != IDYES {
         return;
     }
     match mods::install(file, &text) {
@@ -422,35 +460,68 @@ unsafe fn mod_got(h: HWND, file: &str, text: Option<String>) {
 unsafe fn run_startups(mods: &[winrust_common::mods::Mod]) {
     for m in mods {
         if let winrust_common::mods::Mod::Startup { cmd, .. } = m {
-            start_cmd(cmd, false);
+            run_mod_cmd(cmd);
         }
+    }
+}
+
+/// A mod's command: a script mod's closure (on a worker thread, so a slow script never freezes the card), else a command line.
+unsafe fn run_mod_cmd(cmd: &str) {
+    let Some(rest) = cmd.strip_prefix(quick::SCRIPT) else {
+        start_cmd(cmd, false);
+        return;
+    };
+    let Some((si, which)) = rest.split_once(':') else { return };
+    let Some(sc) = si.parse::<usize>().ok().and_then(|i| st(|s| s.scripts.get(i).and_then(|x| x.2.clone()))) else { return };
+    let (hot, idx) = (which.starts_with('h'), which[1..].parse::<usize>().unwrap_or(usize::MAX));
+    std::thread::spawn(move || {
+        let f = if hot { sc.hotkeys.get(idx).map(|x| &x.1) } else { sc.commands.get(idx).map(|x| &x.1) };
+        if let Some(Err(e)) = f.map(|f| sc.call(f)) {
+            note(&winrust_common::tf!("Ошибка в моде: {e}", "Mod error: {e}", ja: "MOD のエラー: {e}", pt: "Erro no mod: {e}", zh: "模组错误：{e}"), MB_ICONERROR);
+        }
+    });
+}
+
+/// What a script mod may touch (script.rs keeps it in the sandbox).
+fn host() -> script::Host {
+    script::Host {
+        open: |t| unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(t).as_ptr(), null(), null(), SW_SHOWNORMAL); },
+        notify: |title, text| unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND); },
+        clipboard: || unsafe { get_clip() },
+        set_clipboard: |t| unsafe { set_clip(t) },
+        now: || unsafe {
+            let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+            format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+        },
     }
 }
 
 /// What Enter does on an instant row (quick.rs).
 unsafe fn quick_act(h: HWND, act: &str) {
-    if let Some(file) = act.strip_prefix("modadd:").map(str::to_string) {
-        let hw = h as isize;
-        std::thread::spawn(move || {
-            let text = winrust_common::mods::fetch(&format!("{}{file}", winrust_common::mods::STORE));
-            unsafe { PostMessageW(hw as HWND, WM_MODGOT, 0, Box::into_raw(Box::new((file, text))) as isize) };
-        });
-        return;
-    }
-    if let Some(file) = act.strip_prefix("moddel:") {
-        let ask = winrust_common::tf!("Удалить мод {file}?", "Remove the mod {file}?", ja: "MOD {file} を削除しますか?", pt: "Remover o mod {file}?", zh: "移除模组 {file}？");
-        if ask_box(h, &ask, MB_YESNO | MB_ICONQUESTION) == IDYES {
-            if let Err(e) = winrust_common::mods::remove(file) {
-                note(&e, MB_ICONERROR);
+    if let Some((add, checked, file)) = quick::store_act(act) {
+        let file = file.to_string();
+        if add {
+            let hw = h as isize;
+            std::thread::spawn(move || {
+                let text = winrust_common::mods::fetch(&format!("{}{file}", winrust_common::mods::STORE));
+                unsafe { PostMessageW(hw as HWND, WM_MODGOT, 0, Box::into_raw(Box::new((file, checked, text))) as isize) };
+            });
+        } else {
+            let ask = winrust_common::tf!("Удалить мод {file}?", "Remove the mod {file}?", ja: "MOD {file} を削除しますか?", pt: "Remover o mod {file}?", zh: "移除模组 {file}？");
+            if ask_box(h, &ask, MB_YESNO | MB_ICONQUESTION) == IDYES {
+                if let Err(e) = winrust_common::mods::remove(&file) {
+                    note(&e, MB_ICONERROR);
+                }
+                load_mods(h);
             }
-            load_mods(h);
         }
         return;
     }
     if let Some(text) = act.strip_prefix("copy:") {
         set_clip(text);
     } else if let Some(cmd) = act.strip_prefix("run:") {
-        start_cmd(cmd, false);
+        run_mod_cmd(cmd);
     } else if let Some(pid) = act.strip_prefix("kill:").and_then(|p| p.parse().ok()) {
         winrust_common::proc::kill(pid);
     } else if act == "mods" {
@@ -459,6 +530,25 @@ unsafe fn quick_act(h: HWND, act: &str) {
             ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&d.to_string_lossy()).as_ptr(), null(), null(), SW_SHOWNORMAL);
         }
     }
+}
+
+unsafe fn get_clip() -> String {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    if OpenClipboard(null_mut()) == 0 {
+        return String::new();
+    }
+    let g = GetClipboardData(13); // CF_UNICODETEXT
+    let mut s = String::new();
+    if !g.is_null() {
+        let p = GlobalLock(g as _) as *const u16;
+        if !p.is_null() {
+            let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+            s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            GlobalUnlock(g as _);
+        }
+    }
+    CloseClipboard();
+    s
 }
 
 unsafe fn set_clip(text: &str) {
@@ -484,7 +574,24 @@ const MOD_KEY0: i32 = 100;
 unsafe fn load_mods(h: HWND) {
     use winrust_common::mods::Mod;
     // an elevated card would run a user-writable file as admin: mods only with normal rights
-    let mods = if winrust_common::proc::elevated() { vec![] } else { winrust_common::mods::load() };
+    if winrust_common::proc::elevated() {
+        return;
+    }
+    let mut mods = winrust_common::mods::load();
+    load_scripts();
+    // a script's hotkeys and commands join the list as "rhai:<script>:<h|c><n>" commands
+    let scripts = st(|s| s.scripts.iter().map(|x| x.2.clone()).collect::<Vec<_>>());
+    for (si, sc) in scripts.iter().enumerate() {
+        let Some(sc) = sc else { continue };
+        for (i, (combo, _)) in sc.hotkeys.iter().enumerate() {
+            if let Some((m, vk)) = winrust_common::mods::combo(combo) {
+                mods.push(Mod::Hotkey { mods: m, vk, cmd: format!("{}{si}:h{i}", quick::SCRIPT) });
+            }
+        }
+        for (i, (name, _)) in sc.commands.iter().enumerate() {
+            mods.push(Mod::Command { name: name.clone(), cmd: format!("{}{si}:c{i}", quick::SCRIPT) });
+        }
+    }
     let old = st(|s| s.mod_keys.len());
     for i in 0..old {
         UnregisterHotKey(h, MOD_KEY0 + i as i32);
@@ -498,6 +605,34 @@ unsafe fn load_mods(h: HWND) {
         }
     }
     st(|s| (s.mods, s.mod_keys) = (mods, keys));
+}
+
+/// The script mods, loaded again only when a file is new or changed (loading runs the script's top level). A script that
+/// fails to load says why once, and stays out until it is edited.
+unsafe fn load_scripts() {
+    let Some(d) = winrust_common::mods::dir() else { return };
+    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = fs::read_dir(d).into_iter().flatten().flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rhai")))
+        .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
+        .collect();
+    files.sort();
+    let old = st(|s| std::mem::take(&mut s.scripts));
+    let mut out = vec![];
+    for (p, t) in files {
+        if let Some(keep) = old.iter().find(|o| o.0 == p && o.1 == t) {
+            out.push(keep.clone());
+            continue;
+        }
+        let loaded = fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|src| script::load(&src, &host()));
+        match loaded {
+            Ok(sc) => out.push((p, t, Some(std::sync::Arc::new(sc)))),
+            Err(e) => {
+                note(&winrust_common::tf!("Мод {} не загружен:\n{e}", "The mod {} did not load:\n{e}", ja: "MOD {} を読み込めませんでした:\n{e}", pt: "O mod {} não carregou:\n{e}", zh: "模组 {} 加载失败：\n{e}", p.display()), MB_ICONERROR);
+                out.push((p, t, None));
+            }
+        }
+    }
+    st(|s| s.scripts = out);
 }
 
 fn move_sel(delta: isize) {
@@ -612,8 +747,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
     match m {
         WM_HOTKEY if wp >= MOD_KEY0 as usize => {
             if let Some(cmd) = st(|s| s.mod_keys.get(wp - MOD_KEY0 as usize).cloned()) {
-                start_cmd(&cmd, false);
+                run_mod_cmd(&cmd);
             }
+            0
+        }
+        WM_HOTKEY if wp == 3 => {
+            // id 3: the topbar's Start opens the mod store: the card with "mods " typed in
+            show(h, false);
+            st(|s| s.text = "mods ".encode_utf16().collect());
+            text_changed(h);
             0
         }
         WM_HOTKEY => {
@@ -648,8 +790,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_MODGOT => {
-            let (file, text) = *Box::from_raw(lp as *mut (String, Option<String>));
-            mod_got(h, &file, text);
+            let (file, checked, text) = *Box::from_raw(lp as *mut (String, bool, Option<String>));
+            mod_got(h, &file, checked, text);
             0
         }
         WM_PURGE => {
@@ -1290,7 +1432,7 @@ struct View {
     scale: f32,
     fonts: [isize; 5],
     text: Vec<u16>,
-    rows: Vec<(String, String, isize, String)>, // title, subtitle, icon, glyph (instant rows)
+    rows: Vec<(String, String, isize, String, Option<(bool, bool)>)>, // title, subtitle, icon, glyph (instant rows), store card (install?, checked?)
     total: usize,
     sel_f: f32,
     caret: bool,
@@ -1529,7 +1671,8 @@ unsafe fn paint(h: HWND) {
         text: s.text.clone(),
         rows: s.results.iter().enumerate().skip(s.top).take(MAX_ROWS).map(|(i, p)| {
             let (a, b) = if s.run { run_labels(p, s.run_src.get(i).copied()) } else { labels(p) };
-            (a, b, s.icons.get(p).copied().unwrap_or(0), quick::split(p).map_or(String::new(), |q| q.2.to_string()))
+            let q = quick::split(p);
+            (a, b, s.icons.get(p).copied().unwrap_or(0), q.map_or(String::new(), |q| q.2.to_string()), q.and_then(|q| quick::store_act(q.3)).map(|(add, ok, _)| (add, ok)))
         }).collect(),
         total: s.results.len(),
         sel_f: s.sel_f,
@@ -1650,7 +1793,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         return;
     }
 
-    for (i, (name, sub, icon, glyph)) in v.rows.iter().enumerate() {
+    for (i, (name, sub, icon, glyph, card)) in v.rows.iter().enumerate() {
         let y0 = rows_top + (i as f32 * row_h) as i32;
         let isz = p(28);
         if !glyph.is_empty() {
@@ -1658,7 +1801,10 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         } else if *icon != 0 {
             DrawIconEx(dc, p(PAD + 16), y0 + (row_h as i32 - isz) / 2, *icon as _, isz, isz, 0, null_mut(), DI_NORMAL);
         }
-        let (left, right) = (p(PAD + 16 + 28 + 14), w - p(PAD + 14));
+        let (left, mut right) = (p(PAD + 16 + 28 + 14), w - p(PAD + 14));
+        if let Some((add, ok)) = card {
+            right = store_card(dc, v, w, y0, row_h as i32, *add, *ok);
+        }
         text(dc, v.fonts[F_NAME], c_text(), RECT { left, top: y0 + p(7), right, bottom: y0 + p(29) }, name, DT_SINGLELINE | DT_END_ELLIPSIS);
         text(dc, v.fonts[F_PATH], c_dim(), RECT { left, top: y0 + p(29), right, bottom: y0 + p(47) }, sub, DT_SINGLELINE | DT_END_ELLIPSIS);
     }
@@ -1696,6 +1842,27 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
             text(dc, v.fonts[F_PATH], c, RECT { left: l + pad + p(12), top: y0, right: l + mw - pad, bottom: y0 + ih }, label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }
+}
+
+/// A mod store row's right end: the "checked by a moderator" badge over an Install / Remove button. Returns where the
+/// row's own text must stop.
+unsafe fn store_card(dc: HDC, v: &View, w: i32, y0: i32, row_h: i32, add: bool, ok: bool) -> i32 {
+    use winrust_common::t;
+    let s = v.scale;
+    let p = |x: i32| (x as f32 * s).round() as i32;
+    let (bw, bh) = (p(108), p(26));
+    let (bl, bt) = (w - p(PAD + 14) - bw, y0 + (row_h - bh) / 2 + p(6));
+    let mut g: *mut GpGraphics = null_mut();
+    GdipCreateFromHDC(dc, &mut g);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    round_rect(g, bl as f32, bt as f32, bw as f32, bh as f32, bh as f32 / 2.0, if add { c_accent() } else { c_menu_bg() });
+    GdipDeleteGraphics(g);
+    let label = if add { t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装") } else { t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除") };
+    text(dc, v.fonts[F_HINT], if add { c_bg() } else { c_text() }, RECT { left: bl, top: bt, right: bl + bw, bottom: bt + bh }, label, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    let badge = if ok { t!("✓ Проверено модератором", "✓ Checked by a moderator", ja: "✓ モデレーター確認済み", pt: "✓ Verificado por moderador", zh: "✓ 已审核") } else { t!("Не проверено", "Not checked", ja: "未確認", pt: "Não verificado", zh: "未审核") };
+    let top = RECT { left: bl - p(220), top: y0 + p(2), right: bl + bw, bottom: bt - p(2) };
+    text(dc, v.fonts[F_HINT], if ok { c_accent() } else { c_faint() }, top, badge, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
+    bl - p(12)
 }
 
 fn kill_search_host() {

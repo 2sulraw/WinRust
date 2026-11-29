@@ -4,6 +4,8 @@
 use winrust_common::{mods::{self, Entry, Mod}, t, tf};
 
 pub const TAG: char = '\u{1}';
+/// The command of a script mod's hotkey or search command: "rhai:<script>:<h|c><index>" (rs-launcher calls the closure).
+pub const SCRIPT: &str = "rhai:";
 
 fn row(title: &str, sub: &str, glyph: &str, act: &str) -> String {
     format!("{TAG}{title}{TAG}{sub}{TAG}{glyph}{TAG}{act}")
@@ -15,7 +17,7 @@ pub fn split(r: &str) -> Option<(&str, &str, &str, &str)> {
     Some((it.next()?, it.next()?, it.next()?, it.next()?))
 }
 
-pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>, store: impl FnOnce() -> Option<Vec<Entry>>) -> Vec<String> {
+pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>, store: impl FnOnce() -> Option<Vec<(Entry, bool)>>) -> Vec<String> {
     let q = q.trim();
     let ql = q.to_lowercase();
     let mut v = vec![];
@@ -43,7 +45,8 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
     for m in mods {
         if let Mod::Command { name, cmd } = m {
             if name.to_lowercase().contains(&ql) {
-                v.push(row(name, &tf!("Мод  ·  {cmd}", "Mod  ·  {cmd}", ja: "MOD  ·  {cmd}", pt: "Mod  ·  {cmd}", zh: "模组  ·  {cmd}"), "\u{EA86}", &format!("run:{cmd}")));
+                let shown = if cmd.starts_with(SCRIPT) { "" } else { cmd.as_str() }; // a script mod's command is its own name
+                v.push(row(name, &tf!("Мод  ·  {shown}", "Mod  ·  {shown}", ja: "MOD  ·  {shown}", pt: "Mod  ·  {shown}", zh: "模组  ·  {shown}"), "\u{EA86}", &format!("run:{cmd}")));
             }
         }
     }
@@ -57,17 +60,23 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
     v
 }
 
-/// The store's rows: every catalog mod (installed ones say so, Enter removes them), the folder, how to make one.
-fn store_rows(filter: &str, store: impl FnOnce() -> Option<Vec<Entry>>, v: &mut Vec<String>) {
+/// A store row's action: (install?, checked by a moderator?, file) from "modadd:v:file" / "moddel:u:file".
+pub fn store_act(act: &str) -> Option<(bool, bool, &str)> {
+    let (add, rest) = act.strip_prefix("modadd:").map(|r| (true, r)).or_else(|| act.strip_prefix("moddel:").map(|r| (false, r)))?;
+    let (v, file) = rest.split_once(':')?;
+    Some((add, v == "v", file))
+}
+
+/// The store's rows: every catalog mod, checked ones first (installed ones say so, Enter removes them), the folder, how
+/// to make one. The card draws the badge and the button from the action.
+fn store_rows(filter: &str, store: impl FnOnce() -> Option<Vec<(Entry, bool)>>, v: &mut Vec<String>) {
     match store() {
-        Some(list) => {
-            for e in list.iter().filter(|e| filter.is_empty() || e.name.to_lowercase().contains(filter) || e.desc.to_lowercase().contains(filter)) {
-                let (sub, glyph, act) = if mods::installed(&e.file) {
-                    (tf!("Установлен  ·  ↵ удалить  ·  {}", "Installed  ·  ↵ remove  ·  {}", ja: "インストール済み  ·  ↵ 削除  ·  {}", pt: "Instalado  ·  ↵ remover  ·  {}", zh: "已安装  ·  ↵ 移除  ·  {}", e.desc), "\u{E73E}", format!("moddel:{}", e.file))
-                } else {
-                    (tf!("↵ установить  ·  {}", "↵ install  ·  {}", ja: "↵ インストール  ·  {}", pt: "↵ instalar  ·  {}", zh: "↵ 安装  ·  {}", e.desc), "\u{E896}", format!("modadd:{}", e.file))
-                };
-                v.push(row(&e.name, &sub, glyph, &act));
+        Some(mut list) => {
+            list.sort_by_key(|(_, ok)| !*ok);
+            for (e, ok) in list.iter().filter(|(e, _)| filter.is_empty() || e.name.to_lowercase().contains(filter) || e.desc.to_lowercase().contains(filter)) {
+                let glyph = if e.file.ends_with(".rhai") { "\u{E943}" } else { "\u{EA86}" }; // code / puzzle piece
+                let act = format!("{}:{}:{}", if mods::installed(&e.file) { "moddel" } else { "modadd" }, if *ok { "v" } else { "u" }, e.file);
+                v.push(row(&e.name, &e.desc, glyph, &act));
             }
         }
         None => v.push(row(t!("Магазин модов недоступен", "The mod store is unavailable", ja: "MOD ストアを利用できません", pt: "A loja de mods está indisponível", zh: "模组商店不可用"), t!("Нет связи с GitHub. Установленные моды работают", "No connection to GitHub. Installed mods still work", ja: "GitHub に接続できません。インストール済みの MOD は動作します", pt: "Sem conexão com o GitHub. Os mods instalados continuam funcionando", zh: "无法连接 GitHub。已安装的模组仍可使用"), "\u{E783}", "none")),
@@ -188,10 +197,12 @@ mod tests {
 
     #[test]
     fn store() {
-        let cat = || Some(vec![Entry { file: "zz-test-not-installed.txt".into(), name: "Quick terminal".into(), desc: "Win+Shift+T".into() }, Entry { file: "zz-other.txt".into(), name: "Network".into(), desc: "DNS".into() }]);
+        let cat = || Some(vec![(Entry { file: "zz-other.txt".into(), name: "Network".into(), desc: "DNS".into() }, false), (Entry { file: "zz-test-not-installed.txt".into(), name: "Quick terminal".into(), desc: "Win+Shift+T".into() }, true)]);
         let acts = |q: &str| answers(q, &[], Vec::new, cat).iter().filter_map(|r| split(r).map(|x| x.3.to_string())).collect::<Vec<_>>();
-        assert_eq!(acts("mods")[..2], ["modadd:zz-test-not-installed.txt", "modadd:zz-other.txt"]);
-        assert_eq!(acts("мод dns")[0], "modadd:zz-other.txt", "words after the keyword filter the catalog");
+        assert_eq!(acts("mods")[..2], ["modadd:v:zz-test-not-installed.txt", "modadd:u:zz-other.txt"], "checked mods come first");
+        assert_eq!(acts("мод dns")[0], "modadd:u:zz-other.txt", "words after the keyword filter the catalog");
+        assert_eq!(store_act("moddel:v:a.rhai"), Some((false, true, "a.rhai")));
+        assert_eq!(store_act("run:x"), None);
         assert!(acts("modem").iter().all(|a| !a.starts_with("modadd")), "only the whole word opens the store");
         let off = answers("mods", &[], Vec::new, || None);
         assert_eq!(split(&off[0]).map(|x| x.3), Some("none"));
