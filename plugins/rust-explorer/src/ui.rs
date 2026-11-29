@@ -197,7 +197,7 @@ thread_local! {
 }
 
 /// "Today, 09:48" / "Yesterday, 21:50" for recent files, the plain date otherwise.
-fn friendly_date(ft: u64) -> String {
+pub(crate) fn friendly_date(ft: u64) -> String {
     let s = date_text(ft);
     let mut now: windows_sys::Win32::Foundation::FILETIME = unsafe { std::mem::zeroed() };
     unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now) };
@@ -327,6 +327,9 @@ pub unsafe fn fit_columns(list: HWND) {
     let rest: i32 = (1..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).sum();
     SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, (cr.right - rest).max(sc(200)) as isize);
 }
+
+/// The list row under the pointer (-1: none), kept by the list's subclass.
+pub fn row_hot() -> isize { ROWHOT.get() }
 
 /// Repaints one row (hover moved on or off it).
 unsafe fn redraw_row(list: HWND, i: isize) {
