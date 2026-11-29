@@ -25,18 +25,13 @@ pub(crate) unsafe fn screenshot() -> Option<String> {
 /// Saves a screen bitmap as Pictures\Screenshots\Screenshot <date time>.png and puts it on the clipboard (which then owns it).
 /// Returns the file name when either worked.
 pub(crate) unsafe fn save_bitmap(bmp: HBITMAP) -> Option<String> {
-    save_bitmap_as(bmp, "Screenshot")
-}
-
-/// The same with another file name prefix ("<prefix> <date time>.png").
-pub(crate) unsafe fn save_bitmap_as(bmp: HBITMAP, prefix: &str) -> Option<String> {
     use windows_sys::Win32::{
         Graphics::GdiPlus::{GdipCreateBitmapFromHBITMAP, GdipDisposeImage, GdipSaveImageToFile, GpBitmap, GpImage},
         System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
     };
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
-    let name = format!("{prefix} {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let name = format!("Screenshot {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     let dir = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Pictures\Screenshots");
     let _ = std::fs::create_dir_all(&dir);
     let mut gb: *mut GpBitmap = null_mut();

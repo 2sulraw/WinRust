@@ -1,7 +1,7 @@
 //! Instant rows of the search card, shown above the file results: a calculator, Windows tools and settings by name, the
 //! commands of the user's mods, `kill <name>` for running programs. A row is one string
 //! "\u{1}title\u{1}subtitle\u{1}glyph\u{1}action" so it travels in the same list as the file paths.
-use winrust_common::{mods::Mod, t, tf};
+use winrust_common::{mods::{self, Entry, Mod}, t, tf};
 
 pub const TAG: char = '\u{1}';
 
@@ -15,10 +15,16 @@ pub fn split(r: &str) -> Option<(&str, &str, &str, &str)> {
     Some((it.next()?, it.next()?, it.next()?, it.next()?))
 }
 
-pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>) -> Vec<String> {
+pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>, store: impl FnOnce() -> Option<Vec<Entry>>) -> Vec<String> {
     let q = q.trim();
     let ql = q.to_lowercase();
     let mut v = vec![];
+    // the mod store: "mods", "мод", "store" ... then optional words to filter the catalog
+    let (first, rest) = ql.split_once(' ').unwrap_or((&ql, ""));
+    if ["mod", "mods", "мод", "моды", "модов", "store", "магазин"].contains(&first) {
+        store_rows(rest.trim(), store, &mut v);
+        return v;
+    }
     if let Some(x) = calc(q) {
         let s = num(x);
         v.push(row(&format!("= {s}"), t!("Калькулятор  ·  ↵ копировать", "Calculator  ·  ↵ copy", ja: "電卓  ·  ↵ コピー", pt: "Calculadora  ·  ↵ copiar", zh: "计算器  ·  ↵ 复制"), "\u{E8EF}", &format!("copy:{s}")));
@@ -41,9 +47,6 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
             }
         }
     }
-    if ["mod", "мод"].iter().any(|k| ql.starts_with(k)) {
-        v.push(row(t!("Папка модов", "Mods folder", ja: "MOD フォルダー", pt: "Pasta de mods", zh: "模组文件夹"), r"%APPDATA%\WinRust\mods", "\u{EA86}", "mods"));
-    }
     let known = crate::run::KNOWN.iter().filter(|k| {
         let d = t!(k.1, k.2, ja: k.3, pt: k.4, zh: k.5).to_lowercase();
         d.contains(&ql) || k.2.to_lowercase().contains(&ql) || k.0.to_lowercase().starts_with(&ql)
@@ -52,6 +55,25 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
         v.push(row(t!(k.1, k.2, ja: k.3, pt: k.4, zh: k.5), k.0, "\u{E756}", &format!("run:{}", k.0)));
     }
     v
+}
+
+/// The store's rows: every catalog mod (installed ones say so, Enter removes them), the folder, how to make one.
+fn store_rows(filter: &str, store: impl FnOnce() -> Option<Vec<Entry>>, v: &mut Vec<String>) {
+    match store() {
+        Some(list) => {
+            for e in list.iter().filter(|e| filter.is_empty() || e.name.to_lowercase().contains(filter) || e.desc.to_lowercase().contains(filter)) {
+                let (sub, glyph, act) = if mods::installed(&e.file) {
+                    (tf!("Установлен  ·  ↵ удалить  ·  {}", "Installed  ·  ↵ remove  ·  {}", ja: "インストール済み  ·  ↵ 削除  ·  {}", pt: "Instalado  ·  ↵ remover  ·  {}", zh: "已安装  ·  ↵ 移除  ·  {}", e.desc), "\u{E73E}", format!("moddel:{}", e.file))
+                } else {
+                    (tf!("↵ установить  ·  {}", "↵ install  ·  {}", ja: "↵ インストール  ·  {}", pt: "↵ instalar  ·  {}", zh: "↵ 安装  ·  {}", e.desc), "\u{E896}", format!("modadd:{}", e.file))
+                };
+                v.push(row(&e.name, &sub, glyph, &act));
+            }
+        }
+        None => v.push(row(t!("Магазин модов недоступен", "The mod store is unavailable", ja: "MOD ストアを利用できません", pt: "A loja de mods está indisponível", zh: "模组商店不可用"), t!("Нет связи с GitHub. Установленные моды работают", "No connection to GitHub. Installed mods still work", ja: "GitHub に接続できません。インストール済みの MOD は動作します", pt: "Sem conexão com o GitHub. Os mods instalados continuam funcionando", zh: "无法连接 GitHub。已安装的模组仍可使用"), "\u{E783}", "none")),
+    }
+    v.push(row(t!("Папка модов", "Mods folder", ja: "MOD フォルダー", pt: "Pasta de mods", zh: "模组文件夹"), r"%APPDATA%\WinRust\mods", "\u{E838}", "mods"));
+    v.push(row(t!("Сделать свой мод", "Make your own mod", ja: "自分の MOD を作る", pt: "Criar seu próprio mod", zh: "制作自己的模组"), t!("Формат и как добавить его в магазин", "The format and how to add it to the store", ja: "形式とストアへの追加方法", pt: "O formato e como adicioná-lo à loja", zh: "格式以及如何加入商店"), "\u{E70F}", &format!("run:{}", mods::HOWTO)));
 }
 
 /// The text as arithmetic (+ - * / % ^, parentheses, decimal point or comma), when it has at least one operator.
@@ -150,16 +172,28 @@ mod tests {
 
     #[test]
     fn rows() {
-        let r = answers("2+2", &[], Vec::new);
+        let none = || None;
+        let r = answers("2+2", &[], Vec::new, none);
         assert_eq!(split(&r[0]).map(|x| x.3), Some("copy:4"));
-        let k = answers("kill note", &[], || vec![(10, "notepad.exe".into()), (11, "chrome.exe".into())]);
+        let k = answers("kill note", &[], || vec![(10, "notepad.exe".into()), (11, "chrome.exe".into())], none);
         assert_eq!(k.len(), 1);
         assert_eq!(split(&k[0]).map(|x| x.3), Some("kill:10"));
-        let m = answers("wifi", &[Mod::Command { name: "Restart Wi-Fi".into(), cmd: "x".into() }], Vec::new);
+        let m = answers("wifi", &[Mod::Command { name: "Restart Wi-Fi".into(), cmd: "x".into() }], Vec::new, none);
         assert!(m.is_empty(), "\"wifi\" is not in \"restart wi-fi\"");
-        let m = answers("wi-fi", &[Mod::Command { name: "Restart Wi-Fi".into(), cmd: "x".into() }], Vec::new);
+        let m = answers("wi-fi", &[Mod::Command { name: "Restart Wi-Fi".into(), cmd: "x".into() }], Vec::new, none);
         assert_eq!(split(&m[0]).map(|x| x.3), Some("run:x"));
-        assert!(answers("редактор реестра", &[], Vec::new).iter().any(|r| split(r).is_some_and(|x| x.3 == "run:regedit")));
+        assert!(answers("редактор реестра", &[], Vec::new, none).iter().any(|r| split(r).is_some_and(|x| x.3 == "run:regedit")));
         assert_eq!(split(r"C:\a.txt"), None);
+    }
+
+    #[test]
+    fn store() {
+        let cat = || Some(vec![Entry { file: "zz-test-not-installed.txt".into(), name: "Quick terminal".into(), desc: "Win+Shift+T".into() }, Entry { file: "zz-other.txt".into(), name: "Network".into(), desc: "DNS".into() }]);
+        let acts = |q: &str| answers(q, &[], Vec::new, cat).iter().filter_map(|r| split(r).map(|x| x.3.to_string())).collect::<Vec<_>>();
+        assert_eq!(acts("mods")[..2], ["modadd:zz-test-not-installed.txt", "modadd:zz-other.txt"]);
+        assert_eq!(acts("мод dns")[0], "modadd:zz-other.txt", "words after the keyword filter the catalog");
+        assert!(acts("modem").iter().all(|a| !a.starts_with("modadd")), "only the whole word opens the store");
+        let off = answers("mods", &[], Vec::new, || None);
+        assert_eq!(split(&off[0]).map(|x| x.3), Some("none"));
     }
 }

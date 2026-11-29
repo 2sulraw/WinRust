@@ -313,7 +313,7 @@ unsafe fn refresh(h: HWND) {
     let hw = h as isize;
     let mods = st(|s| s.mods.clone());
     std::thread::spawn(move || {
-        let mut res = quick::answers(&q, &mods, winrust_common::proc::list);
+        let mut res = quick::answers(&q, &mods, winrust_common::proc::list, store_catalog);
         res.extend(ask(&q));
         if QUERY_SEQ.load(SeqCst) == seq {
             *ANSWER.lock().unwrap() = Some((seq, res));
@@ -339,7 +339,7 @@ unsafe fn open(h: HWND, reveal: bool) {
     let Some(p) = st(|s| if s.rename.is_some() { None } else { s.results.get(s.sel).cloned() }) else { return };
     hide(h);
     if let Some((.., act)) = quick::split(&p) {
-        return quick_act(act);
+        return quick_act(h, act);
     }
     if reveal {
         winrust_common::reveal(&p);
@@ -380,8 +380,73 @@ unsafe fn start_cmd(line: &str, admin: bool) -> bool {
     false
 }
 
+/// The store's catalog, downloaded at most every 10 minutes (each keystroke asks again). Worker threads only.
+fn store_catalog() -> Option<Vec<winrust_common::mods::Entry>> {
+    static CACHE: std::sync::Mutex<Option<(Instant, Vec<winrust_common::mods::Entry>)>> = std::sync::Mutex::new(None);
+    if let Some((_, list)) = CACHE.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed().as_secs() < 600) {
+        return Some(list.clone());
+    }
+    let list = winrust_common::mods::catalog()?;
+    *CACHE.lock().unwrap() = Some((Instant::now(), list.clone()));
+    Some(list)
+}
+
+// A mod file downloaded by a worker thread: lParam = Box<(file name, text or None)>.
+const WM_MODGOT: u32 = WM_APP + 10;
+
+/// Store: shows what the downloaded mod will do and saves it when the user agrees; its startup programs start at once.
+unsafe fn mod_got(h: HWND, file: &str, text: Option<String>) {
+    use winrust_common::{mods::{self, Mod}, t, tf};
+    let Some(text) = text else {
+        return note(&tf!("Не удалось скачать мод {file}. Проверьте подключение к интернету.", "Could not download the mod {file}. Check the internet connection.", ja: "MOD {file} をダウンロードできませんでした。インターネット接続を確認してください。", pt: "Não foi possível baixar o mod {file}. Verifique a conexão com a internet.", zh: "无法下载模组 {file}。请检查网络连接。"), MB_ICONERROR);
+    };
+    let what: Vec<String> = mods::parse(&text).iter().map(|m| match m {
+        Mod::Hotkey { cmd, .. } => format!("{}  {cmd}", t!("клавиши:", "hotkey:", ja: "ホットキー:", pt: "atalho:", zh: "快捷键：")),
+        Mod::Command { name, cmd } => format!("{} {name}  →  {cmd}", t!("команда:", "command:", ja: "コマンド:", pt: "comando:", zh: "命令：")),
+        Mod::Startup { name, cmd } => format!("{} {name}  →  {cmd}", t!("при входе:", "at logon:", ja: "ログオン時:", pt: "ao entrar:", zh: "登录时：")),
+    }).collect();
+    let ask = tf!("Установить мод {file}?\n\nОн запускает с вашими обычными правами:\n{}", "Install the mod {file}?\n\nIt runs, with your normal rights:\n{}", ja: "MOD {file} をインストールしますか?\n\n通常の権限で次を実行します:\n{}", pt: "Instalar o mod {file}?\n\nEle executa, com seus direitos normais:\n{}", zh: "安装模组 {file}？\n\n它会以你的普通权限运行：\n{}", what.join("\n"));
+    if ask_box(h, &ask, MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    match mods::install(file, &text) {
+        Ok(new) => {
+            load_mods(h);
+            run_startups(&new);
+        }
+        Err(e) => note(&e, MB_ICONERROR),
+    }
+}
+
+/// The `startup` lines: at the card's own start (logon) and when their mod is installed.
+unsafe fn run_startups(mods: &[winrust_common::mods::Mod]) {
+    for m in mods {
+        if let winrust_common::mods::Mod::Startup { cmd, .. } = m {
+            start_cmd(cmd, false);
+        }
+    }
+}
+
 /// What Enter does on an instant row (quick.rs).
-unsafe fn quick_act(act: &str) {
+unsafe fn quick_act(h: HWND, act: &str) {
+    if let Some(file) = act.strip_prefix("modadd:").map(str::to_string) {
+        let hw = h as isize;
+        std::thread::spawn(move || {
+            let text = winrust_common::mods::fetch(&format!("{}{file}", winrust_common::mods::STORE));
+            unsafe { PostMessageW(hw as HWND, WM_MODGOT, 0, Box::into_raw(Box::new((file, text))) as isize) };
+        });
+        return;
+    }
+    if let Some(file) = act.strip_prefix("moddel:") {
+        let ask = winrust_common::tf!("Удалить мод {file}?", "Remove the mod {file}?", ja: "MOD {file} を削除しますか?", pt: "Remover o mod {file}?", zh: "移除模组 {file}？");
+        if ask_box(h, &ask, MB_YESNO | MB_ICONQUESTION) == IDYES {
+            if let Err(e) = winrust_common::mods::remove(file) {
+                note(&e, MB_ICONERROR);
+            }
+            load_mods(h);
+        }
+        return;
+    }
     if let Some(text) = act.strip_prefix("copy:") {
         set_clip(text);
     } else if let Some(cmd) = act.strip_prefix("run:") {
@@ -580,6 +645,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_CHAR => {
             on_char(h, wp as u16);
+            0
+        }
+        WM_MODGOT => {
+            let (file, text) = *Box::from_raw(lp as *mut (String, Option<String>));
+            mod_got(h, &file, text);
             0
         }
         WM_PURGE => {
@@ -1709,6 +1779,7 @@ fn main() {
             return;
         }
         load_mods(main);
+        run_startups(&st(|s| s.mods.clone()));
         // SearchHost is started by svchost as a packaged app, which ignores the IFEO block the installer sets: end it whenever it appears.
         // Only when the installer's block is present (an uninstalled / unblocked setup must get its search back).
         let blocked = winrust_common::reg::exists(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe", Some("Debugger"));

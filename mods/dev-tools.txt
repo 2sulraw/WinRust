@@ -1,0 +1,4 @@
+# Developer shortcuts for the search card
+command Environment variables = rundll32.exe sysdm.cpl,EditEnvironmentVariables
+command Hosts file = notepad.exe C:\Windows\System32\drivers\etc\hosts
+command PATH folders = cmd /k "echo %PATH:;=&echo.%"

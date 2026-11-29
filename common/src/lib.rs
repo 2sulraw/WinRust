@@ -11,7 +11,6 @@ use std::{
 
 pub mod desktop;
 pub mod eco;
-pub mod footprint;
 pub mod fg;
 pub mod journal;
 pub mod launch;
