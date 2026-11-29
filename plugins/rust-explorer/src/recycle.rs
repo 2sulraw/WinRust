@@ -1,12 +1,13 @@
 //! rust-explorer --bin: the Recycle Bin window. It reads the bin itself ($Recycle.Bin\<user SID>\$I* on every local drive)
 //! and restores / deletes by moving or removing the $R files, so it works without Explorer. It looks like the file
-//! manager: a painted header (bin icon, title, summary, pill buttons) over a list whose rows are drawn by hand.
+//! manager: a painted header (bin icon, title, summary, search box, pill buttons) over a list whose rows are drawn by hand.
 #![allow(unsafe_op_in_unsafe_fn)] // Win32 calls throughout, as in main.rs
 use super::{icon_of, menu, put, size_text, ui, w, warn, SORT_ASC, SORT_COL};
 use std::{cell::{Cell, RefCell}, fs, io, path::{Path, PathBuf}, ptr, sync::atomic::Ordering::Relaxed};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetFocus, GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 use winrust_common::{style::mix, t, tf};
 
+#[derive(Clone)]
 pub struct Item { pub info: PathBuf, pub data: PathBuf, pub orig: PathBuf, pub size: u64, pub deleted: u64, pub dir: bool, icon: i32 }
 
 const RESTORE: usize = 101;
@@ -14,11 +15,16 @@ const DELETE: usize = 102;
 const RESTORE_ALL: usize = 103;
 const EMPTY: usize = 104;
 const BTNS: [usize; 4] = [RESTORE, DELETE, RESTORE_ALL, EMPTY];
-const HEAD_H: i32 = 92;
+const HEAD_H: i32 = 136;
+const EDIT_ID: usize = 200;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 thread_local! {
-    static ITEMS: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) };
+    static ALL: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) }; // the whole bin, in the current order
+    static ITEMS: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) }; // what the search leaves: the list's rows
+    static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
+    static EDIT: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static EDIT_BRUSH: Cell<isize> = const { Cell::new(0) };
     static LIST: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static HOT: Cell<usize> = const { Cell::new(0) }; // header button under the pointer, 0: none
     static FONTS: Cell<[isize; 4]> = const { Cell::new([0; 4]) }; // title, body, small, glyphs
@@ -137,6 +143,12 @@ fn sort(v: &mut [Item], col: usize, asc: bool) {
     });
 }
 
+/// The search: every word of `q` somewhere in the item's original path, case ignored.
+fn matches(it: &Item, q: &str) -> bool {
+    let p = it.orig.to_string_lossy().to_lowercase();
+    q.split_whitespace().all(|w| p.contains(&w.to_lowercase()))
+}
+
 // ---------- the window ----------
 
 fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
@@ -155,6 +167,8 @@ fn label(id: usize) -> &'static str {
     match id {
         RESTORE => t!("Восстановить", "Restore", ja: "元に戻す", pt: "Restaurar", zh: "还原"),
         DELETE => t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除"),
+        // with a search it acts on what is shown, and says so
+        RESTORE_ALL if !QUERY.with_borrow(|q| q.trim().is_empty()) => t!("Восстановить найденные", "Restore found", ja: "見つかった項目を元に戻す", pt: "Restaurar encontrados", zh: "还原找到的项目"),
         RESTORE_ALL => t!("Восстановить все", "Restore all", ja: "すべて元に戻す", pt: "Restaurar tudo", zh: "全部还原"),
         _ => t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站"),
     }
@@ -170,33 +184,40 @@ fn enabled(id: usize) -> bool {
     match id { RESTORE | DELETE => !selected().is_empty(), _ => count() > 0 }
 }
 
-/// The header buttons, right-aligned and as wide as their labels.
+/// The header buttons, in a row under the title, as wide as their labels.
 unsafe fn buttons(h: HWND) -> Vec<(usize, RECT)> {
-    let mut cr: RECT = std::mem::zeroed();
-    GetClientRect(h, &mut cr);
     let dc = GetDC(h);
     let of = SelectObject(dc, fonts()[1] as _);
-    let (y0, y1) = (ui::sc(28), ui::sc(64));
-    let mut x = cr.right - ui::sc(20);
-    let mut v: Vec<(usize, RECT)> = BTNS.iter().rev().map(|&id| {
+    let (y0, y1) = (ui::sc(84), ui::sc(120));
+    let mut x = ui::sc(20);
+    let v: Vec<(usize, RECT)> = BTNS.iter().map(|&id| {
         let s: Vec<u16> = label(id).encode_utf16().collect();
         let mut sz: SIZE = std::mem::zeroed();
         GetTextExtentPoint32W(dc, s.as_ptr(), s.len() as i32, &mut sz);
         let width = ui::sc(14) + ui::sc(16) + ui::sc(8) + sz.cx + ui::sc(16);
-        let r = rc(x - width, y0, x, y1);
-        x -= width + ui::sc(8);
+        let r = rc(x, y0, x + width, y1);
+        x += width + ui::sc(8);
         (id, r)
     }).collect();
     SelectObject(dc, of);
     ReleaseDC(h, dc);
-    v.reverse();
     v
+}
+
+/// The search pill, top right.
+unsafe fn search_rect(h: HWND) -> RECT {
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(h, &mut cr);
+    let right = cr.right - ui::sc(20);
+    rc((right - ui::sc(360)).max(ui::sc(300)), ui::sc(28), right, ui::sc(64))
 }
 
 /// "5 275 items · 12.4 GB", or that the bin is empty.
 fn summary() -> String {
-    ITEMS.with_borrow(|v| {
+    ALL.with_borrow(|v| {
         if v.is_empty() { return t!("Пусто", "Empty", ja: "空です", pt: "Vazia", zh: "空").to_string(); }
+        let shown = ITEMS.with_borrow(|s| s.len());
+        if shown != v.len() { return tf!("Найдено: {} из {}", "{} of {} items", ja: "{} / {} 個の項目", pt: "{} de {} itens", zh: "{} / {} 个项目", shown, v.len()); }
         let total: u64 = v.iter().map(|i| i.size).sum();
         tf!("Объектов: {} · {}", "{} items · {}", ja: "{} 個の項目 · {}", pt: "{} itens · {}", zh: "{} 个项目 · {}", v.len(), size_text(total))
     })
@@ -232,6 +253,12 @@ unsafe fn paint(h: HWND) {
     ui::text(dc, title(), rc(tx, ui::sc(22), cr.right, ui::sc(48)), pal.text, DT_LEFT);
     SelectObject(dc, f_small as _);
     ui::text(dc, &summary(), rc(tx, ui::sc(48), cr.right, ui::sc(70)), pal.dim, DT_LEFT);
+    // the search pill around the edit box: an accent ring while it has the focus
+    let sr = search_rect(h);
+    if GetFocus() == EDIT.get() { ui::fill(dc, sr, pal.accent, ui::sc(12)); }
+    ui::fill(dc, rc(sr.left + 2, sr.top + 2, sr.right - 2, sr.bottom - 2), ui::pill(), ui::sc(10));
+    SelectObject(dc, f_glyph as _);
+    ui::text(dc, "\u{E721}", rc(sr.left + ui::sc(14), sr.top, sr.left + ui::sc(34), sr.bottom), pal.dim, DT_LEFT);
     // pill buttons: restore in the accent colour, emptying in red, the rest plain; greyed when they have nothing to act on
     for (id, r) in buttons(h) {
         let (en, hot) = (enabled(id), HOT.get() == id);
@@ -274,7 +301,8 @@ unsafe fn draw(lp: LPARAM) -> LRESULT {
                 let of = SelectObject(dc, big as _);
                 ui::text(dc, "\u{E74D}", rc(0, mid - ui::sc(44), cr.right, mid + ui::sc(10)), mix(ui::listbg(), pal.dim, 0.5), DT_CENTER);
                 SelectObject(dc, f_body as _);
-                ui::text(dc, t!("Корзина пуста", "The Recycle Bin is empty", ja: "ごみ箱は空です", pt: "A Lixeira está vazia", zh: "回收站为空"), rc(0, mid + ui::sc(16), cr.right, mid + ui::sc(42)), pal.dim, DT_CENTER);
+                let msg = if QUERY.with_borrow(|q| q.trim().is_empty()) { t!("Корзина пуста", "The Recycle Bin is empty", ja: "ごみ箱は空です", pt: "A Lixeira está vazia", zh: "回收站为空") } else { t!("Ничего не найдено", "Nothing found", ja: "何も見つかりません", pt: "Nada encontrado", zh: "未找到任何内容") };
+                ui::text(dc, msg, rc(0, mid + ui::sc(16), cr.right, mid + ui::sc(42)), pal.dim, DT_CENTER);
                 SelectObject(dc, of);
                 DeleteObject(big as _);
             }
@@ -370,14 +398,28 @@ unsafe fn create(h: HWND) {
     }
     ui::style_list(list);
     LIST.set(list);
+    let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, h, EDIT_ID as _, inst, ptr::null());
+    EDIT.set(edit);
+    style_edit(edit);
+    SetWindowSubclass(edit, Some(edit_sub), 1, 0);
     reload(h);
 }
 
 /// Reads the bin again and shows it in the current order.
 unsafe fn reload(h: HWND) {
+    let mut all = list();
+    sort(&mut all, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+    ALL.set(all);
+    let old = BIG_ICON.replace(0); // full / empty may have changed
+    if old != 0 { DestroyIcon(old as HICON); }
+    apply(h);
+}
+
+/// Shows what the search leaves of the bin, in the current order.
+unsafe fn apply(h: HWND) {
     let lst = LIST.get();
-    let mut items = list();
-    sort(&mut items, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+    let q = QUERY.with_borrow(|q| q.clone());
+    let items: Vec<Item> = ALL.with_borrow(|v| v.iter().filter(|it| matches(it, &q)).cloned().collect());
     let n = items.len();
     ITEMS.set(items);
     let mut none: LVITEMW = std::mem::zeroed();
@@ -385,9 +427,29 @@ unsafe fn reload(h: HWND) {
     put(lst, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize); // rows moved: nothing stays selected
     put(lst, LVM_SETITEMCOUNT, n, 0);
     InvalidateRect(lst, ptr::null(), 0);
-    let old = BIG_ICON.replace(0); // full / empty may have changed
-    if old != 0 { DestroyIcon(old as HICON); }
     InvalidateRect(h, ptr::null(), 0);
+}
+
+/// The search box: borderless, in the window's font and colours, with a hint while empty.
+unsafe fn style_edit(edit: HWND) {
+    SendMessageW(edit, WM_SETFONT, ui::font(14, 400, ui::ui_face()) as usize, 1);
+    let hint = w(t!("Поиск в корзине", "Search the Recycle Bin", ja: "ごみ箱を検索", pt: "Pesquisar na Lixeira", zh: "搜索回收站"));
+    SendMessageW(edit, 0x1501, 1, hint.as_ptr() as isize); // EM_SETCUEBANNER, shown while focused too
+    let old = EDIT_BRUSH.replace(0);
+    if old != 0 { DeleteObject(old as _); }
+}
+
+/// Esc clears the search, Down / Enter go to the list.
+unsafe extern "system" fn edit_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if m == WM_KEYDOWN {
+        match wp as u32 {
+            0x1B => { SetWindowTextW(h, w("").as_ptr()); return 0; }
+            0x28 | 0x0D => { SetFocus(LIST.get()); return 0; }
+            _ => {}
+        }
+    }
+    if m == WM_CHAR && (wp == 0x1B || wp == 0x0D) { return 0; } // no beep
+    DefSubclassProc(h, m, wp, lp)
 }
 
 fn selected() -> Vec<usize> {
@@ -427,6 +489,7 @@ unsafe fn command(h: HWND, id: usize) {
             }
         }
         EMPTY => {
+            let all: Vec<usize> = (0..ALL.with_borrow(|v| v.len())).collect(); // the whole bin, whatever the search shows
             if !all.is_empty() && ask(h, &tf!("Очистить корзину ({})? Это нельзя отменить.", "Empty the Recycle Bin ({} item(s))? This cannot be undone.", ja: "ごみ箱を空にしますか ({} 個)? 元に戻せません。", pt: "Esvaziar a Lixeira ({} item(ns))? Isso não pode ser desfeito.", zh: "清空回收站（{} 个项目）？此操作无法撤消。", all.len())) {
                 SHEmptyRecycleBinW(h, ptr::null(), SHERB_NOCONFIRMATION);
                 reload(h);
@@ -443,6 +506,9 @@ unsafe fn layout(h: HWND) {
     let list = LIST.get();
     MoveWindow(list, pad, top, (r.right - 2 * pad).max(0), (r.bottom - top - pad).max(0), 1);
     ui::fit_columns(list);
+    let sr = search_rect(h);
+    let eh = ui::sc(20);
+    MoveWindow(EDIT.get(), sr.left + ui::sc(42), (sr.top + sr.bottom - eh) / 2, (sr.right - sr.left - ui::sc(56)).max(0), eh, 1);
     InvalidateRect(h, ptr::null(), 0);
 }
 
@@ -452,8 +518,38 @@ unsafe fn hit(h: HWND, lp: LPARAM) -> usize {
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if m == winrust_common::style::msg() {
+        // the topbar switched the WinRust style: new colours and fonts now, like the file manager
+        winrust_common::style::reload();
+        let old = FONTS.replace([0; 4]);
+        for f in old.into_iter().filter(|&f| f != 0) { DeleteObject(f as _); }
+        style_edit(EDIT.get());
+        ui::restyle(h);
+        layout(h);
+        return 0;
+    }
     match m {
         WM_CREATE => { create(h); 0 }
+        WM_COMMAND if wp & 0xFFFF == EDIT_ID => {
+            match (wp >> 16) as u32 {
+                EN_CHANGE => {
+                    let mut buf = [0u16; 512];
+                    let n = GetWindowTextW(EDIT.get(), buf.as_mut_ptr(), 512).max(0) as usize;
+                    QUERY.set(String::from_utf16_lossy(&buf[..n]));
+                    apply(h);
+                }
+                EN_SETFOCUS | EN_KILLFOCUS => { InvalidateRect(h, ptr::null(), 0); } // the accent ring
+                _ => {}
+            }
+            0
+        }
+        WM_CTLCOLOREDIT => {
+            let dc = wp as HDC;
+            SetTextColor(dc, ui::pal().text);
+            SetBkColor(dc, ui::pill());
+            if EDIT_BRUSH.get() == 0 { EDIT_BRUSH.set(CreateSolidBrush(ui::pill()) as isize); }
+            EDIT_BRUSH.get()
+        }
         WM_SIZE => { layout(h); 0 }
         WM_ERASEBKGND => 1, // WM_PAINT covers it all, double buffered
         WM_PAINT => { paint(h); 0 }
@@ -491,17 +587,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     let asc = if SORT_COL.load(Relaxed) == c { !SORT_ASC.load(Relaxed) } else { c != 2 && c != 3 }; // dates and sizes start big
                     SORT_COL.store(c, Relaxed);
                     SORT_ASC.store(asc, Relaxed);
-                    ITEMS.with_borrow_mut(|v| sort(v, c, asc));
-                    let mut none: LVITEMW = std::mem::zeroed();
-                    none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
-                    put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize);
-                    InvalidateRect(list, ptr::null(), 0);
+                    ALL.with_borrow_mut(|v| sort(v, c, asc));
+                    apply(h);
                     InvalidateRect(put(list, LVM_GETHEADER, 0, 0) as HWND, ptr::null(), 0);
                 }
                 LVN_KEYDOWN => match (*(lp as *const NMLVKEYDOWN)).wVKey {
                     0x2E => command(h, DELETE),
                     0x0D => command(h, RESTORE),
                     0x74 => reload(h), // F5
+                    0x46 if GetKeyState(VK_CONTROL as i32) < 0 => { SetFocus(EDIT.get()); }
                     0x41 if GetKeyState(VK_CONTROL as i32) < 0 => {
                         let mut all: LVITEMW = std::mem::zeroed();
                         (all.stateMask, all.state) = (LVIS_SELECTED, LVIS_SELECTED);
@@ -552,6 +646,15 @@ mod tests {
         let taken = |p: &Path| [r"C:\a\b.txt", r"C:\a\b (2).txt"].contains(&p.to_str().unwrap());
         assert_eq!(super::free_name(Path::new(r"C:\a\c.txt"), taken), Path::new(r"C:\a\c.txt"));
         assert_eq!(super::free_name(Path::new(r"C:\a\b.txt"), taken), Path::new(r"C:\a\b (3).txt"));
+    }
+
+    #[test]
+    fn search_matches_every_word_of_the_path() {
+        let it = super::Item { info: Default::default(), data: Default::default(), orig: r"C:\Users\a\Desktop\YoloTask\frame_0057.jpg".into(), size: 0, deleted: 0, dir: false, icon: -1 };
+        assert!(super::matches(&it, ""));
+        assert!(super::matches(&it, "FRAME yolo"));
+        assert!(super::matches(&it, "  desktop  "));
+        assert!(!super::matches(&it, "frame png"));
     }
 
     #[test]
