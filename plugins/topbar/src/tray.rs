@@ -12,8 +12,19 @@ pub(crate) unsafe fn find_other(class: &str) -> HWND {
     }
 }
 
-pub(crate) unsafe fn tray() -> [HWND; 2] {
-    [find_other("Shell_TrayWnd"), find_other("Shell_SecondaryTrayWnd")]
+/// Explorer's taskbars: the primary first (may be null), then one per other monitor. All of them: a second monitor's taskbar
+/// left visible made every tick re-hide the others, which explorer then showed again (5 Hz flicker, #252).
+pub(crate) unsafe fn tray() -> Vec<HWND> {
+    let (c, mut h, mut v) = (wide("Shell_SecondaryTrayWnd"), null_mut(), vec![find_other("Shell_TrayWnd")]);
+    loop {
+        h = FindWindowExW(null_mut(), h, c.as_ptr(), null());
+        if h.is_null() {
+            return v;
+        }
+        if h != HOST.get() {
+            v.push(h);
+        }
+    }
 }
 
 /// Tells every app to re-register its tray icon with whichever Shell_TrayWnd is found first.

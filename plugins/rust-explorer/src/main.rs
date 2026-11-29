@@ -85,6 +85,14 @@ fn save_place(h: HWND) {
     let f = place_file();
     let _ = fs::create_dir_all(f.parent().unwrap_or(&f));
     let _ = fs::write(f, format!("{} {} {} {} {}", if wp.showCmd == SW_SHOWMAXIMIZED as u32 { "max" } else { "normal" }, r.left, r.top, r.right, r.bottom));
+    let _ = fs::write(sort_file(), format!("{} {}", SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed) as u8));
+}
+/// The file manager's sort order: %APPDATA%\rust-explorer\sort.txt, `column ascending` (columns of sort_rows, 1 = ascending).
+fn sort_file() -> PathBuf { place_file().with_file_name("sort.txt") }
+fn parse_sort(s: &str) -> Option<(usize, bool)> {
+    let (c, a) = s.trim().split_once(' ')?;
+    let c: usize = c.parse().ok()?;
+    (c <= 3).then_some((c, a == "1"))
 }
 /// The saved place, if it is still on a monitor (one may have been unplugged since).
 fn saved_place() -> Option<(bool, RECT)> {
@@ -2418,6 +2426,10 @@ fn main() {
             let d = CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), w("rs-desktop").as_ptr(), WS_POPUP, vx, vy, vw, vh, 0 as _, 0 as _, inst, ptr::null());
             SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         } else {
+            if let Some((c, a)) = fs::read_to_string(sort_file()).ok().as_deref().and_then(parse_sort) {
+                SORT_COL.store(c, Relaxed); // the order the last window had (#218)
+                SORT_ASC.store(a, Relaxed);
+            }
             // where it was last closed, maximized again if it was (#71); a first start gets the default size
             let win = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, ui::sc(1000), ui::sc(660), 0 as _, 0 as _, inst, ptr::null());
             match saved_place() {
@@ -2513,6 +2525,9 @@ mod tests {
         assert!(super::parse_place("max 0 0 800").is_none());
         assert!(super::parse_place("big 0 0 800 600").is_none());
         assert!(super::parse_place("").is_none());
+        assert_eq!(super::parse_sort("1 0\n"), Some((1, false)));
+        assert_eq!(super::parse_sort("3 1"), Some((3, true)));
+        assert!(super::parse_sort("9 1").is_none() && super::parse_sort("").is_none());
     }
 
     #[test]

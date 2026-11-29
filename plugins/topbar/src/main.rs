@@ -783,9 +783,17 @@ unsafe fn set_state(hwnd: HWND, state: usize) {
 /// Hides the real taskbar and sets it to auto-hide so Windows gives its work-area strip back.
 unsafe fn hide_taskbar() {
     set_state(tray()[0], ABS_AUTOHIDE as usize);
-    for t in tray().into_iter().filter(|t| !t.is_null()) {
+    for t in ours_to_hide() {
         ShowWindow(t, SW_HIDE);
     }
+}
+
+/// Explorer's taskbars the bar replaces: the other monitors' ones only while it has a bar of its own there.
+unsafe fn ours_to_hide() -> Vec<HWND> {
+    let mut t = tray();
+    t.truncate(if second::enabled() { usize::MAX } else { 1 });
+    t.retain(|t| !t.is_null());
+    t
 }
 
 fn taskbar_state_file() -> PathBuf {
@@ -829,7 +837,7 @@ unsafe fn show_taskbar(state: usize) {
 
 // explorer re-shows its taskbar on hover / restart; hide it again
 unsafe fn hide_taskbar_if_shown() {
-    if tray().into_iter().any(|t| !t.is_null() && IsWindowVisible(t) != 0) {
+    if ours_to_hide().into_iter().any(|t| IsWindowVisible(t) != 0) {
         hide_taskbar();
     }
 }
@@ -1889,6 +1897,9 @@ fn covers_monitor(r: RECT, m: RECT, caption: bool, zoomed: bool) -> bool {
     if caption && zoomed {
         return false; // a framed maximized window: not a game (#88)
     }
+    if caption && (r.left < m.left - 1 || r.top < m.top - 1) {
+        return false; // its border overhangs: a framed window sized like a maximized one (Firefox after restore, #237)
+    }
     r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
 }
 
@@ -2549,6 +2560,9 @@ unsafe fn activate_app(aumid: &str) -> bool {
 unsafe fn open(path: &[u16]) {
     let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
     let p = String::from_utf16_lossy(&path[..n]);
+    // the bar never takes the foreground (WS_EX_NOACTIVATE), so what it starts (via explorer / runas) may not come to the
+    // front either; it did get the click, which lets it hand that right on (#207)
+    AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
     if p.to_lowercase().ends_with(".lnk") {
         bump(&p);
     }
@@ -3690,6 +3704,7 @@ mod tests {
         assert!(covers_monitor(RECT { left: 0, top: 0, right: 1921, bottom: 1080 }, m, true, false));
         assert!(!covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, true, true)); // framed maximized window (#88)
         assert!(!covers_monitor(m, m, true, true)); // a maximized window is never a game
+        assert!(!covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, true, false)); // same, IsZoomed false (#237)
         assert!(!covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1032 }, m, false, false)); // leaves the bar's strip
     }
 

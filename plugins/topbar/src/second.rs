@@ -20,6 +20,11 @@ pub(crate) fn enabled() -> bool {
 
 pub(crate) fn set_enabled(on: bool) {
     let _ = if on { std::fs::remove_file(off_marker()) } else { std::fs::write(off_marker(), "1") };
+    if !on {
+        for &t in unsafe { tray() }.iter().skip(1) {
+            unsafe { ShowWindow(t, SW_SHOWNA) }; // our bars go: explorer's own come back on those monitors
+        }
+    }
 }
 
 fn bars() -> Vec<(HWND, [i32; 4])> {
