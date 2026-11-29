@@ -1,3 +1,0 @@
-# Network helpers for the search card
-command Flush DNS = cmd /k ipconfig /flushdns
-command My IP addresses = cmd /k ipconfig

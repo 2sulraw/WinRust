@@ -2,7 +2,10 @@
 //! installed: no tasks, no Run keys, no services, no files left in Program Files.
 use crate::*;
 
-const TITLE: &str = "WinRust trial";
+
+fn title() -> &'static str {
+    t!("WinRust: пробный режим", "WinRust trial", ja: "WinRust: 試用", pt: "WinRust: teste", zh: "WinRust 试用")
+}
 
 pub(crate) fn trial(minutes: u64) -> Result<String, String> {
     if bar_dir().join("topbar.exe").is_file() || !winrust_common::proc::pids("topbar.exe").is_empty() {
@@ -19,7 +22,7 @@ pub(crate) fn trial(minutes: u64) -> Result<String, String> {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(minutes * 60));
             unsafe {
-                let h = FindWindowW(null(), wide(TITLE).as_ptr());
+                let h = FindWindowW(null(), wide(title()).as_ptr());
                 if !h.is_null() {
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
@@ -32,7 +35,7 @@ pub(crate) fn trial(minutes: u64) -> Result<String, String> {
             pt: "A WinRust está em teste por {minutes} min: a barra, o Iniciar, as configurações rápidas.\n\nPressione OK para terminar antes. Depois a barra fecha e a barra de tarefas do Windows volta.",
             zh: "WinRust 正在试用 {minutes} 分钟：任务栏、开始菜单、快速设置。\n\n按“确定”可提前结束。之后 WinRust 任务栏会关闭，Windows 任务栏会恢复。"
         );
-        unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), wide(TITLE).as_ptr(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND) };
+        unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), wide(title()).as_ptr(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND) };
         let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
         run(&bar.to_string_lossy(), &["--restore"])?; // the killed bar cannot put the taskbar back itself
         log("trial: ended");

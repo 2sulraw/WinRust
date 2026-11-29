@@ -1,4 +1,0 @@
-# Lock the PC or sign out from the search card
-hotkey Win+Shift+L = rundll32.exe user32.dll,LockWorkStation
-command Lock the PC = rundll32.exe user32.dll,LockWorkStation
-command Sign out = shutdown.exe /l

@@ -351,16 +351,16 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             if let Some(&l) = LANGS.get(i) {
                 if l != lang!() {
                     let written = winrust_common::set_lang(l);
-                    // the titles and rows of this window are read again right away; the other programs read lang.txt when they start
+                    // the titles and rows of this window are read again right away; the other programs follow the broadcast
                     APP.with_borrow_mut(|a| a.pages = pages());
                     unsafe { refresh_page(hwnd) };
                     note(if written {
                         t!(
-                            "Язык изменён. Перезапустите программы WinRust (или выйдите из системы), чтобы он применился везде.",
-                            "Language changed. Restart the WinRust programs (or sign out) to apply it everywhere.",
-                            ja: "言語を変更しました。すべてに反映するには WinRust の各プログラムを再起動 (またはサインアウト) してください。",
-                            pt: "Idioma alterado. Reinicie os programas da WinRust (ou saia da sessão) para aplicá-lo em todos.",
-                            zh: "语言已切换。请重启 WinRust 程序（或注销后重新登录），让所有程序都生效。"
+                            "Язык изменён во всех программах WinRust.",
+                            "Language changed in every WinRust program.",
+                            ja: "すべての WinRust プログラムの言語を変更しました。",
+                            pt: "Idioma alterado em todos os programas da WinRust.",
+                            zh: "所有 WinRust 程序的语言都已切换。"
                         )
                     } else {
                         t!(

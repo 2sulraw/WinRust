@@ -1208,17 +1208,17 @@ pub(crate) unsafe fn open_lang_list(hwnd: HWND) {
     InvalidateRect(hwnd, null(), 0); // the caret points up while the list is open
 }
 
-/// The status line after a language switch: the other programs pick lang.txt up when they start. `written` is false
+/// The status line after a language switch: the other programs follow lang.txt at once. `written` is false
 /// when lang.txt could not be written (the installer runs without administrator rights), which is said instead.
 pub(crate) fn lang_changed(hwnd: HWND, written: bool) {
     let (text, ok) = if written {
         (
             t!(
-                "Язык изменён. Перезапустите программы WinRust (или выйдите из системы), чтобы он применился везде.",
-                "Language changed. Restart the WinRust programs (or sign out) to apply it everywhere.",
-                ja: "言語を変更しました。すべてに反映するには WinRust の各プログラムを再起動 (またはサインアウト) してください。",
-                pt: "Idioma alterado. Reinicie os programas da WinRust (ou saia da sessão) para aplicá-lo em todos.",
-                zh: "语言已切换。请重启 WinRust 程序（或注销后重新登录），让所有程序都生效。"
+                "Язык изменён во всех программах WinRust.",
+                "Language changed in every WinRust program.",
+                ja: "すべての WinRust プログラムの言語を変更しました。",
+                pt: "Idioma alterado em todos os programas da WinRust.",
+                zh: "所有 WinRust 程序的语言都已切换。"
             ),
             true,
         )

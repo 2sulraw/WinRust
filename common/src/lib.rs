@@ -3,10 +3,11 @@
 //!
 //! English by default; Russian, Japanese, Portuguese (Brazil) or Simplified Chinese when %ProgramData%\WinRust\lang.txt
 //! contains "ru", "ja", "pt" or "zh" (the language list in the installer and in rust-settings writes it).
-//! Programs read the file once at start; the one that flips the switch updates its own texts at once.
+//! Every program follows a switch live: the file is read again at most once a second, and the switch broadcasts the
+//! "style changed" message (`style::msg()`, which makes windows repaint and re-read it at once).
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicU8, Ordering::Relaxed},
+    sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
 };
 
 pub mod desktop;
@@ -98,6 +99,7 @@ impl Lang {
 }
 
 static LANG: AtomicU8 = AtomicU8::new(u8::MAX); // MAX = not read yet, else a `Lang`
+static LANG_AT: AtomicU64 = AtomicU64::new(0); // when lang.txt was last read, ms since 1970
 
 fn file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("lang.txt"))
@@ -105,6 +107,9 @@ fn file() -> Option<PathBuf> {
 
 /// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.
 pub fn lang() -> Lang {
+    if now_ms().saturating_sub(LANG_AT.load(Relaxed)) > 1000 {
+        reload_lang(); // another WinRust program may have switched it
+    }
     match LANG.load(Relaxed) {
         0 => Lang::En,
         1 => Lang::Ru,
@@ -114,23 +119,38 @@ pub fn lang() -> Lang {
         _ => {
             let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Lang::En, |s| Lang::parse(&s));
             LANG.store(l as u8, Relaxed);
+            LANG_AT.store(now_ms(), Relaxed);
             l
         }
     }
 }
 
-/// Switches this process and writes the choice for the other programs (they pick it up when they start).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Forgets the cached language: the next `lang()` reads lang.txt (on the broadcast, see `style::reload`).
+pub fn reload_lang() {
+    LANG.store(u8::MAX, Relaxed);
+}
+
+/// Switches this process, writes the choice and tells every WinRust window to repaint in it.
 /// False: the file could not be written (an unelevated installer, a user without rights on %ProgramData%), so the
 /// other programs keep their language; the caller can say so instead of promising a restart that changes nothing.
 pub fn set_lang(l: Lang) -> bool {
     LANG.store(l as u8, Relaxed);
-    match file() {
+    LANG_AT.store(now_ms(), Relaxed);
+    let ok = match file() {
         Some(f) => {
             let _ = std::fs::create_dir_all(f.parent().unwrap());
             std::fs::write(&f, l.code()).is_ok()
         }
         None => false,
+    };
+    if ok {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(windows_sys::Win32::UI::WindowsAndMessaging::HWND_BROADCAST, style::msg(), 0, 0) };
     }
+    ok
 }
 
 /// `lang!()`: the current `Lang`. `cfg!(test)` is checked in the calling crate, so its unit tests keep their Russian expectations.

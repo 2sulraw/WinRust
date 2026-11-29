@@ -212,6 +212,7 @@ unsafe fn restyle(h: HWND) {
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m == winrust_common::style::msg() {
+        winrust_common::style::reload(); // style or language switched: whichever window gets it first must not paint stale
         restyle(h);
         InvalidateRect(h, null(), 0);
         return 0;
@@ -372,6 +373,10 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     match state {
         None => text(dc, fonts[F_NAME], dim, centre, t!("Загружаем каталог…", "Loading the catalog…", ja: "カタログを読み込み中…", pt: "Carregando o catálogo…", zh: "正在加载目录…"), DT_SINGLELINE | DT_VCENTER | DT_CENTER),
         Some(false) => text(dc, fonts[F_NAME], dim, centre, t!("Нет связи с GitHub. Установленные моды продолжают работать", "No connection to GitHub. Installed mods keep working", ja: "GitHub に接続できません。インストール済みの MOD は動作します", pt: "Sem conexão com o GitHub. Os mods instalados continuam funcionando", zh: "无法连接 GitHub。已安装的模组仍可使用"), DT_SINGLELINE | DT_VCENTER | DT_CENTER),
+        Some(true) if all.is_empty() => {
+            text(dc, fonts[F_NAME], txt, centre, t!("В магазине пока нет модов", "No mods in the store yet", ja: "ストアにはまだ MOD がありません", pt: "Ainda não há mods na loja", zh: "商店里还没有模组"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            text(dc, fonts[F_BODY], dim, rect((SIDE, GRID_TOP + 120, SW - SIDE, GRID_TOP + 150)), t!("Сделайте первый: «Сделать свой мод» внизу — после проверки модератором он появится у всех", "Make the first one: \"Make your own mod\" below — once a moderator checks it, everyone gets it", ja: "最初の MOD を作りましょう: 下の「自分の MOD を作る」— モデレーターの確認後、全員に届きます", pt: "Crie o primeiro: \"Criar seu mod\" abaixo — depois que um moderador verificar, todos recebem", zh: "来做第一个吧：点下方的“制作自己的模组”——审核通过后所有人都能用上"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        }
         Some(true) if vis.is_empty() => text(dc, fonts[F_NAME], dim, centre, t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到"), DT_SINGLELINE | DT_VCENTER | DT_CENTER),
         _ => {}
     }
