@@ -70,9 +70,15 @@ pub(crate) unsafe fn read_wifi() {
             for i in 0..l.dwNumberOfItems as usize {
                 let ifc = &*l.InterfaceInfo.as_ptr().add(i);
                 let (mut size, mut data) = (0u32, null_mut());
-                if ifc.isState == wlan_interface_state_connected && WlanQueryInterface(h, &ifc.InterfaceGuid, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0 {
+                if ifc.isState != wlan_interface_state_connected {
+                    continue;
+                }
+                if WlanQueryInterface(h, &ifc.InterfaceGuid, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0 {
                     q = (*(data as *const WLAN_CONNECTION_ATTRIBUTES)).wlanAssociationAttributes.wlanSignalQuality as i32;
                     WlanFreeMemory(data);
+                } else {
+                    // the details need the location permission (Windows 11 24H2): still Wi-Fi, never "cable" (#174)
+                    q = q.max(100);
                 }
             }
             WlanFreeMemory(list as *const _);

@@ -114,6 +114,7 @@ pub(crate) unsafe fn bar_page() {
         fly::MItem::new(t!("Alt+Tab: только этот монитор", "Alt+Tab: this monitor only", ja: "Alt+Tab: このモニターのみ", pt: "Alt+Tab: somente este monitor", zh: "Alt+Tab：仅限此显示器")).on(st::alttab_per_monitor()),
         fly::MItem::new(t!("Окна прилипают к краям и друг к другу", "Windows stick to edges and each other", ja: "ウィンドウを端やほかのウィンドウに吸着", pt: "Janelas grudam nas bordas e umas nas outras", zh: "窗口吸附到屏幕边缘和其他窗口")).on(crate::stick()),
         fly::MItem::new(t!("Панель на всех мониторах", "Bar on every monitor", ja: "すべてのモニターにバーを表示", pt: "Barra em todos os monitores", zh: "在所有显示器上显示任务栏")).on(second::enabled()),
+        fly::MItem::new(t!("Кнопки перезагрузки и выключения", "Restart and shut down buttons", ja: "再起動とシャットダウンのボタン", pt: "Botões de reiniciar e desligar", zh: "重启和关机按钮")).on(crate::power_shown()),
     ];
     gear_page("\u{E8A1}", t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏"), t!("Где она, какого размера и как себя ведёт", "Where it sits, its size and behavior", ja: "配置場所、サイズ、動作", pt: "Onde fica, seu tamanho e comportamento", zh: "其位置、大小和行为"), items, move |i| {
         match i {
@@ -126,6 +127,7 @@ pub(crate) unsafe fn bar_page() {
             15 => st::set_alttab_per_monitor(!st::alttab_per_monitor()),
             16 => crate::set_stick(!crate::stick()),
             17 => second::set_enabled(!second::enabled()),
+            18 => crate::set_power_shown(!crate::power_shown()),
             _ => return style_menu(),
         }
         relook(i != 15 && i != 16);

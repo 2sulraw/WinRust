@@ -112,6 +112,22 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
+            // Win+S: our search card when it runs (rust-search switches Windows' own search off, so Win+S opened nothing)
+            if k.vkCode == b'S' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                let h = FindWindowW(wide("rs_launcher").as_ptr(), null());
+                if !h.is_null() {
+                    if down0 {
+                        WIN_ALONE.store(false, Relaxed);
+                        keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
+                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(h, &mut pid);
+                        AllowSetForegroundWindow(pid);
+                        PostMessageW(h, WM_HOTKEY, 1, 0); // id 1: search mode, like its Alt+Space
+                    }
+                    return 1;
+                }
+            }
             // Win+V: clipboard history is Explorer's; without it, ours (#171)
             if !EXPLORER_UP.load(Relaxed) && k.vkCode == b'V' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {

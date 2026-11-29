@@ -1,0 +1,7 @@
+# The mod store's catalog: one line per mod file in this folder.
+# file.txt | Name | What it does (one short English line)
+terminal.txt | Quick terminal | Win+Shift+T opens Windows Terminal; "Terminal admin" opens an elevated one
+network.txt | Network helpers | "Flush DNS" and "My IP addresses" in the search card
+session.txt | Lock and sign out | "Lock the PC" and "Sign out" in the search card, Win+Shift+L locks
+dev-tools.txt | Developer shortcuts | Environment variables, hosts file and the PATH folders from the search card
+date-stamp.rhai | Date stamp | Win+Shift+D copies the date and time (script mod)

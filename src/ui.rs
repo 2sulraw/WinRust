@@ -139,6 +139,7 @@ pub(crate) const ID_UPDATE: usize = 9; // "update available" link at the bottom 
 const ID_BACK: usize = 10;
 const ID_EXPRESS: usize = 11; // the two choice cards of the first page
 const ID_CUSTOM: usize = 12;
+const ID_TRY: usize = 13; // "try without installing" on the first page, nothing installed yet
 pub(crate) const ID_CHECK: usize = 100; // + plugin index: the whole row toggles it
 pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks its first step
 
@@ -209,6 +210,11 @@ fn back_box() -> Box4 {
 /// "Remove WinRust": plain red text at the bottom left of the first page.
 pub(crate) fn rollback_box(_w: f32) -> Box4 {
     [X0 - 4.0, BTN_Y, X0 + 170.0, BTN_Y + BTN_H]
+}
+
+/// "Try for 15 minutes": where "Remove WinRust" is once something is installed, a bit wider.
+fn try_box() -> Box4 {
+    [X0 - 4.0, BTN_Y, X0 + 330.0, BTN_Y + BTN_H]
 }
 
 /// The choice cards of the first page: 0 express, 1 custom.
@@ -487,6 +493,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 ui.text(text, [b[0] + 46.0, b[1] + 40.0, b[2] - 16.0, b[3] - 8.0], 12.5, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
             }
             note(&ui, "");
+            if n_inst == 0 {
+                ui.text(t!("Попробовать 15 минут без установки", "Try for 15 minutes without installing", ja: "インストールせずに 15 分間試す", pt: "Testar por 15 minutos sem instalar", zh: "免安装试用 15 分钟"), try_box(), 13.0, 600, if hot(ID_TRY) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            }
             if n_inst > 0 {
                 let rb = rollback_box(w);
                 ui.text(t!("Удалить WinRust", "Remove WinRust", ja: "WinRust を削除", pt: "Remover a WinRust", zh: "移除 WinRust"), rb, 13.0, 400, if hot(ID_ROLLBACK) { lerp(BAD, TEXT, 0.3) } else { BAD }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
@@ -750,6 +759,9 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
             if n_inst && inside(rollback_box(w)) {
                 return Some(ID_ROLLBACK);
             }
+            if !n_inst && inside(try_box()) {
+                return Some(ID_TRY);
+            }
             inside(primary_box()).then_some(ID_MAIN)
         }
         1 => {
@@ -937,6 +949,14 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             }
             let h = hwnd as isize;
             start(hwnd, STARTING, move || apply(h));
+        }
+        (0, ID_TRY) => {
+            // its own process: the trial outlives this window and always puts the taskbar back
+            match env::current_exe().and_then(|e| Command::new(e).arg("try").spawn()) {
+                Ok(_) => { ShowWindow(hwnd, SW_MINIMIZE); }
+                Err(e) => *MSG.lock().unwrap() = (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}"), false),
+            }
+            repaint();
         }
         (0, ID_ROLLBACK) => ask(hwnd, Dialog {
             title: t!("Удалить WinRust?", "Remove WinRust?", ja: "WinRust を削除しますか?", pt: "Remover a WinRust?", zh: "移除 WinRust？").into(),

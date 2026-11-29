@@ -1,0 +1,3 @@
+# Win+Shift+T opens Windows Terminal; "terminal admin" in the search card asks for an elevated one
+hotkey Win+Shift+T = wt.exe
+command Terminal admin = powershell -NoProfile -Command Start-Process wt -Verb RunAs
