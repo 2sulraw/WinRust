@@ -13,6 +13,8 @@ mod common;
 mod regsweep;
 #[path = "../run.rs"]
 mod run;
+#[path = "../quick.rs"]
+mod quick;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -129,6 +131,8 @@ struct St {
     run: bool,              // Run mode (Win+R through the topbar): rows are commands, Enter starts the selected one
     run_src: Vec<run::Src>, // where each row of `results` comes from, in Run mode
     programs: Vec<String>,  // what Run can start by name (PATH, App Paths): read when Run mode opens
+    mods: Vec<winrust_common::mods::Mod>, // the user's mods, re-read on every open
+    mod_keys: Vec<String>,  // command of each registered mod hotkey (hotkey id = MOD_KEY0 + index)
 }
 thread_local!(static ST: RefCell<St> = RefCell::new(St::default()));
 
@@ -160,6 +164,9 @@ fn is_app(path: &str) -> bool {
 /// (title, subtitle) for a result row.
 fn labels(path: &str) -> (String, String) {
     use winrust_common::t;
+    if let Some((a, b, ..)) = quick::split(path) {
+        return (a.into(), b.into());
+    }
     let (dir, file) = path.rsplit_once('\\').unwrap_or(("", path));
     if is_app(path) {
         (
@@ -208,6 +215,7 @@ unsafe fn start_anim(h: HWND) {
 }
 
 unsafe fn show(h: HWND, run: bool) {
+    load_mods(h);
     if run {
         let p = run::programs(); // a few thousand names, ~10 ms: fresh on every open, so new installs show up
         st(|s| s.programs = p);
@@ -303,8 +311,10 @@ unsafe fn refresh(h: HWND) {
         return apply_results(h, vec![]);
     }
     let hw = h as isize;
+    let mods = st(|s| s.mods.clone());
     std::thread::spawn(move || {
-        let res = ask(&q);
+        let mut res = quick::answers(&q, &mods, winrust_common::proc::list);
+        res.extend(ask(&q));
         if QUERY_SEQ.load(SeqCst) == seq {
             *ANSWER.lock().unwrap() = Some((seq, res));
             unsafe { PostMessageW(hw as HWND, WM_RESULTS, 0, 0) };
@@ -328,6 +338,9 @@ unsafe fn open(h: HWND, reveal: bool) {
     }
     let Some(p) = st(|s| if s.rename.is_some() { None } else { s.results.get(s.sel).cloned() }) else { return };
     hide(h);
+    if let Some((.., act)) = quick::split(&p) {
+        return quick_act(act);
+    }
     if reveal {
         winrust_common::reveal(&p);
     } else {
@@ -338,10 +351,17 @@ unsafe fn open(h: HWND, reveal: bool) {
 /// Run mode: starts the selected row (the typed text unless another row was picked), from the user's folder
 /// like the Windows Run box. Only what started goes into the history.
 unsafe fn run_selected(h: HWND, admin: bool) {
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
     let Some(line) = st(|s| s.results.get(s.sel).cloned()) else { return };
-    let (file, args) = run::split_cmd(&run::expand(&line), |p| std::path::Path::new(p).exists());
     hide(h);
+    if start_cmd(&line, admin) {
+        run::remember(&line);
+    }
+}
+
+/// Starts a command line from the user's folder like the Windows Run box; false (after telling why) if it did not start.
+unsafe fn start_cmd(line: &str, admin: bool) -> bool {
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let (file, args) = run::split_cmd(&run::expand(line), |p| std::path::Path::new(p).exists());
     let (verb, file_w, args_w, dir_w) = (wide(if admin { "runas" } else { "open" }), wide(&file), wide(&args), wide(&std::env::var("USERPROFILE").unwrap_or_default()));
     let mut ei: SHELLEXECUTEINFOW = zeroed();
     ei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -352,10 +372,67 @@ unsafe fn run_selected(h: HWND, admin: bool) {
     ei.lpDirectory = dir_w.as_ptr();
     ei.nShow = SW_SHOWNORMAL;
     if ShellExecuteExW(&mut ei) != 0 {
-        run::remember(&line);
-    } else if GetLastError() != ERROR_CANCELLED {
+        return true;
+    }
+    if GetLastError() != ERROR_CANCELLED {
         note(&winrust_common::tf!("Не удалось найти «{}». Проверьте имя и попробуйте ещё раз.", "Windows cannot find '{}'. Make sure you typed the name correctly, and then try again.", ja: "Windows が '{}' を見つけられません。名前が正しいか確認して、もう一度お試しください。", pt: "O Windows não encontrou '{}'. Verifique se digitou o nome corretamente e tente novamente.", zh: "Windows 找不到“{}”。请检查名称拼写是否正确，然后重试。", file), MB_ICONERROR);
     }
+    false
+}
+
+/// What Enter does on an instant row (quick.rs).
+unsafe fn quick_act(act: &str) {
+    if let Some(text) = act.strip_prefix("copy:") {
+        set_clip(text);
+    } else if let Some(cmd) = act.strip_prefix("run:") {
+        start_cmd(cmd, false);
+    } else if let Some(pid) = act.strip_prefix("kill:").and_then(|p| p.parse().ok()) {
+        winrust_common::proc::kill(pid);
+    } else if act == "mods" {
+        if let Some(d) = winrust_common::mods::dir() {
+            let _ = fs::create_dir_all(&d);
+            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&d.to_string_lossy()).as_ptr(), null(), null(), SW_SHOWNORMAL);
+        }
+    }
+}
+
+unsafe fn set_clip(text: &str) {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    let w = wide(text);
+    if OpenClipboard(null_mut()) == 0 {
+        return;
+    }
+    EmptyClipboard();
+    let g = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+    if !g.is_null() {
+        std::ptr::copy_nonoverlapping(w.as_ptr(), GlobalLock(g) as *mut u16, w.len());
+        GlobalUnlock(g);
+        if SetClipboardData(13, g as _).is_null() {
+            GlobalFree(g); // CF_UNICODETEXT refused: the memory is still ours
+        }
+    }
+    CloseClipboard();
+}
+
+// Mod hotkeys: ids from MOD_KEY0 up, re-registered on every open so an edited mod file takes effect without a restart.
+const MOD_KEY0: i32 = 100;
+unsafe fn load_mods(h: HWND) {
+    use winrust_common::mods::Mod;
+    // an elevated card would run a user-writable file as admin: mods only with normal rights
+    let mods = if winrust_common::proc::elevated() { vec![] } else { winrust_common::mods::load() };
+    let old = st(|s| s.mod_keys.len());
+    for i in 0..old {
+        UnregisterHotKey(h, MOD_KEY0 + i as i32);
+    }
+    let mut keys = vec![];
+    for m in &mods {
+        if let Mod::Hotkey { mods, vk, cmd } = m {
+            if RegisterHotKey(h, MOD_KEY0 + keys.len() as i32, mods | MOD_NOREPEAT, *vk) != 0 {
+                keys.push(cmd.clone());
+            } // taken by another program: skipped
+        }
+    }
+    st(|s| (s.mods, s.mod_keys) = (mods, keys));
 }
 
 fn move_sel(delta: isize) {
@@ -468,6 +545,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         return 0;
     }
     match m {
+        WM_HOTKEY if wp >= MOD_KEY0 as usize => {
+            if let Some(cmd) = st(|s| s.mod_keys.get(wp - MOD_KEY0 as usize).cloned()) {
+                start_cmd(&cmd, false);
+            }
+            0
+        }
         WM_HOTKEY => {
             // id 1: our Alt+Space; 2: the topbar asks for Run mode (Win+R). The same key again closes, the other switches.
             let run = wp == 2;
@@ -636,7 +719,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             let (x, y) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
             match row_at(y) {
-                Some(i) if st(|s| s.rename.is_none() && s.purge.is_none() && !s.run) => open_menu(h, i, x, y),
+                Some(i) if st(|s| s.rename.is_none() && s.purge.is_none() && !s.run && s.results.get(i).is_some_and(|r| quick::split(r).is_none())) => open_menu(h, i, x, y),
                 _ => close_menu(h),
             }
             0
@@ -1137,7 +1220,7 @@ struct View {
     scale: f32,
     fonts: [isize; 5],
     text: Vec<u16>,
-    rows: Vec<(String, String, isize)>, // title, subtitle, icon
+    rows: Vec<(String, String, isize, String)>, // title, subtitle, icon, glyph (instant rows)
     total: usize,
     sel_f: f32,
     caret: bool,
@@ -1343,7 +1426,7 @@ unsafe fn ensure_icons(h: HWND) {
     });
     // a pending path is cached as 0 at once, so it is asked for only once even if its worker never returns
     let need: Vec<String> = st(|s| {
-        let need: Vec<String> = s.results.iter().skip(s.top).take(MAX_ROWS).filter(|p| !s.icons.contains_key(*p)).cloned().collect();
+        let need: Vec<String> = s.results.iter().skip(s.top).take(MAX_ROWS).filter(|p| !s.icons.contains_key(*p) && quick::split(p).is_none()).cloned().collect();
         need.iter().for_each(|p| _ = s.icons.insert(p.clone(), 0));
         need
     });
@@ -1376,7 +1459,7 @@ unsafe fn paint(h: HWND) {
         text: s.text.clone(),
         rows: s.results.iter().enumerate().skip(s.top).take(MAX_ROWS).map(|(i, p)| {
             let (a, b) = if s.run { run_labels(p, s.run_src.get(i).copied()) } else { labels(p) };
-            (a, b, s.icons.get(p).copied().unwrap_or(0))
+            (a, b, s.icons.get(p).copied().unwrap_or(0), quick::split(p).map_or(String::new(), |q| q.2.to_string()))
         }).collect(),
         total: s.results.len(),
         sel_f: s.sel_f,
@@ -1497,10 +1580,12 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         return;
     }
 
-    for (i, (name, sub, icon)) in v.rows.iter().enumerate() {
+    for (i, (name, sub, icon, glyph)) in v.rows.iter().enumerate() {
         let y0 = rows_top + (i as f32 * row_h) as i32;
         let isz = p(28);
-        if *icon != 0 {
+        if !glyph.is_empty() {
+            text(dc, v.fonts[F_ICON], c_accent(), RECT { left: p(PAD + 16), top: y0, right: p(PAD + 16) + isz, bottom: y0 + row_h as i32 }, glyph, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        } else if *icon != 0 {
             DrawIconEx(dc, p(PAD + 16), y0 + (row_h as i32 - isz) / 2, *icon as _, isz, isz, 0, null_mut(), DI_NORMAL);
         }
         let (left, right) = (p(PAD + 16 + 28 + 14), w - p(PAD + 14));
@@ -1623,6 +1708,7 @@ fn main() {
             MessageBoxW(null_mut(), wide(winrust_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
             return;
         }
+        load_mods(main);
         // SearchHost is started by svchost as a packaged app, which ignores the IFEO block the installer sets: end it whenever it appears.
         // Only when the installer's block is present (an uninstalled / unblocked setup must get its search back).
         let blocked = winrust_common::reg::exists(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe", Some("Debugger"));

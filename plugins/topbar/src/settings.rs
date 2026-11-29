@@ -13,6 +13,7 @@ pub(crate) unsafe fn style_menu() {
         fly::MItem::head(t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏")).sep(),
         fly::MItem::new(t!("Положение, размер, поведение", "Position, size, behavior", ja: "位置、サイズ、動作", pt: "Posição, tamanho, comportamento", zh: "位置、大小、行为")).hint("›"),
         fly::MItem::new(t!("Разложить окна плиткой", "Tile the windows", ja: "ウィンドウを並べて表示", pt: "Lado a lado", zh: "平铺窗口")).hint("Ctrl+Alt+T"),
+        fly::MItem::new(t!("Поделиться: до и после WinRust", "Share: before and after WinRust", ja: "共有: WinRust の前と後", pt: "Compartilhar: antes e depois da WinRust", zh: "分享：WinRust 前后对比")).sep(),
         fly::MItem::new(t!("Сбросить всё по умолчанию…", "Reset everything to defaults…", ja: "すべて初期設定に戻す…", pt: "Restaurar tudo ao padrão…", zh: "将所有设置恢复默认…")).danger().sep(),
     ];
     gear_page("\u{E713}", t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置"), t!("Вид панели и программ WinRust", "Look of the bar and the WinRust programs", ja: "バーと WinRust プログラムの外観", pt: "Aparência da barra e dos programas da WinRust", zh: "任务栏与 WinRust 程序的外观"), items, |i| match i {
@@ -22,7 +23,8 @@ pub(crate) unsafe fn style_menu() {
         4 => language_page(),
         6 => bar_page(),
         7 => tile_windows(),
-        8 => reset_page(),
+        8 => card::share(),
+        9 => reset_page(),
         _ => {}
     });
 }
