@@ -144,6 +144,8 @@ const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
 static EDIT_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0); // the rename box (only one exists at a time)
 
+/// The Recycle Bin's shell address: the name of its row on the desktop.
+const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool } // time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index
 
 /// Back / forward trail of visited folders (one for the whole window, not per tab).
@@ -387,7 +389,8 @@ unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
         },
         _ => p,
     };
-    if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
+    if p.file_name().is_some_and(|n| n == BIN) { let _ = std::process::Command::new("explorer.exe").arg("shell:RecycleBinFolder").spawn(); }
+    else if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
     else if is_dir { load(h, p) }
     else if sh::is_portable(&p) { let _ = sh::open_portable(h, &p); } // a file on a phone: the shell copies it out and opens it
     else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.is_file() { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
@@ -707,6 +710,12 @@ pub fn cur_dir() -> PathBuf { ST.with_borrow(|st| st.dir.clone()) }
 
 /// System image-list index. Extension-based (no disk access) except for files that carry their own icon.
 fn icon_of(p: &PathBuf, dir: bool) -> i32 {
+    if p.file_name().is_some_and(|n| n == BIN) {
+        let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+        // shortcut: the icon is taken once, empty or full; it does not change while the desktop is open
+        unsafe { SHGetFileInfoW(w(BIN).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) };
+        return fi.iIcon;
+    }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
@@ -725,6 +734,7 @@ fn tab_text(tab: HWND, _i: usize, _text: &str, _insert: bool) {
 /// lose their ".lnk" / ".url" like in Explorer. Other windows show the row as it is.
 fn shown_name(name: &str, desktop: bool) -> String {
     if !desktop { return name.to_string(); }
+    if name == BIN { return t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").to_string(); }
     let file = std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
     let lower = file.to_lowercase();
     if lower.ends_with(".lnk") || lower.ends_with(".url") { file[..file.len() - 4].to_string() } else { file }
@@ -761,7 +771,8 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     }
     let mut dirs = vec![dir.clone()];
     if desk() { dirs.extend(sh::desktop_dirs().into_iter().skip(1)); }
-    let mut rows = vec![];
+    // the desktop shows the Recycle Bin like Explorer's (#219): a row named by its shell address, opened by Explorer
+    let mut rows = if desk() { vec![Row { name: BIN.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }] } else { vec![] };
     for (n, d) in dirs.iter().enumerate() {
         let Ok(rd) = fs::read_dir(d) else { if n == 0 { return None } else { continue } };
         for e in rd.flatten() {
@@ -925,7 +936,7 @@ fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
         loop {
             i = put(st.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
             let Some(r) = usize::try_from(i).ok().and_then(|i| st.rows.get(i)) else { break };
-            if !r.hdr { sel.push(st.dir.join(&r.name)); }
+            if !r.hdr && r.name != BIN { sel.push(st.dir.join(&r.name)); } // the bin is no file: not deleted, copied or dragged
         }
         (st.list, st.dir.clone(), sel)
     })
@@ -2276,7 +2287,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                     LVN_BEGINLABELEDITW => {
                         let hdr = ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.hdr));
-                        if hdr { return 1; } // a heading cannot be renamed
+                        if hdr || ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.name == BIN)) { return 1; } // a heading or the Recycle Bin cannot be renamed
                         let e = SendMessageW(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) as HWND;
                         if e != 0 as HWND { LABEL_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, label_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed); }
                     }
@@ -2578,6 +2589,7 @@ mod tests {
     fn desktop_rows_show_file_names_without_shortcut_extensions() {
         assert_eq!(shown_name(r"C:\Users\Public\Desktop\Steam.lnk", true), "Steam");
         assert_eq!(shown_name("Notes.txt", true), "Notes.txt");
+        assert_eq!(shown_name(super::BIN, true), "Корзина");
         assert_eq!(shown_name(r"C:\x\Game.URL", true), "Game");
         assert_eq!(shown_name(r"C:\x\Steam.lnk", false), r"C:\x\Steam.lnk");
     }
