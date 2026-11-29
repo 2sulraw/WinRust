@@ -395,8 +395,8 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
                 killed = true;
             }
         }
-        // TerminateProcess is asynchronous: only once Explorer's shell window is really gone
-        if replace && killed && !runtime && unsafe { GetShellWindow().is_null() } {
+        // once Explorer's shell window is really gone (TerminateProcess is asynchronous), also when an earlier rs-shell ended it
+        if replace && !runtime && unsafe { GetShellWindow().is_null() } {
             start_app_runtime();
             runtime = true;
         }
