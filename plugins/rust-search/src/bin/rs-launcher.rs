@@ -21,6 +21,10 @@ mod script;
 mod signed;
 #[path = "../store_win.rs"]
 mod store_win;
+#[path = "../script_host.rs"]
+mod script_host;
+#[path = "../mods_rt.rs"]
+mod mods_rt;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -319,8 +323,10 @@ unsafe fn refresh(h: HWND) {
     }
     let hw = h as isize;
     let mods = st(|s| s.mods.clone());
+    let scripts: Vec<_> = st(|s| s.scripts.iter().map(|x| x.2.clone()).collect());
     std::thread::spawn(move || {
         let mut res = quick::answers(&q, &mods, winrust_common::proc::list);
+        res.extend(mods_rt::search_rows(&q, &scripts));
         res.extend(ask(&q));
         if QUERY_SEQ.load(SeqCst) == seq {
             *ANSWER.lock().unwrap() = Some((seq, res));
@@ -433,11 +439,17 @@ unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
         t!("⚠ Не проверено модератором: ставьте, только если доверяете автору", "⚠ Not checked by a moderator: install only if you trust the author", ja: "⚠ モデレーター未確認: 作者を信頼できる場合のみインストールしてください", pt: "⚠ Não verificado por um moderador: instale só se confiar no autor", zh: "⚠ 未经审核：仅在信任作者时安装")
     };
     let body = if file.ends_with(".rhai") {
-        if let Err(e) = script::check(&text, &host()) {
-            return note(&tf!("Мод {file} содержит ошибку:\n{e}", "The mod {file} has an error:\n{e}", ja: "MOD {file} にエラーがあります:\n{e}", pt: "O mod {file} tem um erro:\n{e}", zh: "模组 {file} 有错误：\n{e}"), MB_ICONERROR);
-        }
+        let perms = match script::check(&text) {
+            Ok(sc) => sc.perms.describe(),
+            Err(e) => return note(&tf!("Мод {file} содержит ошибку:\n{e}", "The mod {file} has an error:\n{e}", ja: "MOD {file} にエラーがあります:\n{e}", pt: "O mod {file} tem um erro:\n{e}", zh: "模组 {file} 有错误：\n{e}"), MB_ICONERROR),
+        };
         let head = |k| script::header(&text, k).unwrap_or("").to_string();
-        tf!("{}\nАвтор: {}\n{}\n\nСкрипт-мод: работает в песочнице WinRust, не может запускать программы и менять файлы.", "{}\nAuthor: {}\n{}\n\nScript mod: runs in the WinRust sandbox, cannot start programs or change files.", ja: "{}\n作者: {}\n{}\n\nスクリプト MOD: WinRust のサンドボックスで動作し、プログラムの起動やファイルの変更はできません。", pt: "{}\nAutor: {}\n{}\n\nMod de script: roda na sandbox da WinRust, não pode iniciar programas nem alterar arquivos.", zh: "{}\n作者：{}\n{}\n\n脚本模组：在 WinRust 沙盒中运行，不能启动程序或修改文件。", head("name"), head("author"), head("description"))
+        let can = if perms.is_empty() {
+            t!("Разрешений не просит: только свои хоткеи, команды и уведомления.", "Asks for no permissions: only its own hotkeys, commands and messages.", ja: "権限は不要です: 自分のホットキー、コマンド、通知のみ。", pt: "Não pede permissões: só os próprios atalhos, comandos e mensagens.", zh: "不需要任何权限：只有自己的快捷键、命令和提示。").to_string()
+        } else {
+            tf!("Просит разрешения:\n• {}", "Asks for:\n• {}", ja: "必要な権限:\n• {}", pt: "Pede permissão para:\n• {}", zh: "需要的权限：\n• {}", perms.join("\n• "))
+        };
+        tf!("{}\nАвтор: {}\n{}\n\n{can}\n\nСкрипт-мод работает в песочнице WinRust: не запускает программы и не трогает ваши файлы.", "{}\nAuthor: {}\n{}\n\n{can}\n\nScript mods run in the WinRust sandbox: they cannot start programs or touch your files.", ja: "{}\n作者: {}\n{}\n\n{can}\n\nスクリプト MOD は WinRust のサンドボックスで動作し、プログラムの起動やファイルへのアクセスはできません。", pt: "{}\nAutor: {}\n{}\n\n{can}\n\nMods de script rodam na sandbox da WinRust: não iniciam programas nem mexem nos seus arquivos.", zh: "{}\n作者：{}\n{}\n\n{can}\n\n脚本模组在 WinRust 沙盒中运行：不能启动程序，也碰不到你的文件。", head("name"), head("author"), head("description"))
     } else {
         let what: Vec<String> = mods::parse(&text).iter().map(|m| match m {
             Mod::Hotkey { cmd, .. } => format!("{}  {cmd}", t!("клавиши:", "hotkey:", ja: "ホットキー:", pt: "atalho:", zh: "快捷键：")),
@@ -480,25 +492,10 @@ unsafe fn run_mod_cmd(cmd: &str) {
     let (hot, idx) = (which.starts_with('h'), which[1..].parse::<usize>().unwrap_or(usize::MAX));
     std::thread::spawn(move || {
         let f = if hot { sc.hotkeys.get(idx).map(|x| &x.1) } else { sc.commands.get(idx).map(|x| &x.1) };
-        if let Some(Err(e)) = f.map(|f| sc.call(f)) {
+        if let Some(Err(e)) = f.map(|f| sc.call(f, ())) {
             note(&winrust_common::tf!("Ошибка в моде: {e}", "Mod error: {e}", ja: "MOD のエラー: {e}", pt: "Erro no mod: {e}", zh: "模组错误：{e}"), MB_ICONERROR);
         }
     });
-}
-
-/// What a script mod may touch (script.rs keeps it in the sandbox).
-fn host() -> script::Host {
-    script::Host {
-        open: |t| unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(t).as_ptr(), null(), null(), SW_SHOWNORMAL); },
-        notify: |title, text| unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND); },
-        clipboard: || unsafe { get_clip() },
-        set_clipboard: |t| unsafe { set_clip(t) },
-        now: || unsafe {
-            let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
-            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
-            format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
-        },
-    }
 }
 
 /// What Enter does on an instant row (quick.rs).
@@ -525,6 +522,10 @@ unsafe fn quick_act(h: HWND, act: &str) {
     }
     if let Some(text) = act.strip_prefix("copy:") {
         set_clip(text);
+    } else if let Some(url) = act.strip_prefix("sopen:") {
+        if script::may_open(url) {
+            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL); // a mod's search row: sandbox rules
+        }
     } else if let Some(cmd) = act.strip_prefix("run:") {
         run_mod_cmd(cmd);
     } else if let Some(pid) = act.strip_prefix("kill:").and_then(|p| p.parse().ok()) {
@@ -612,13 +613,14 @@ unsafe fn load_mods(h: HWND) {
         }
     }
     st(|s| (s.mods, s.mod_keys) = (mods, keys));
+    mods_rt::reset(h);
 }
 
 /// The script mods, loaded again only when a file is new or changed (loading runs the script's top level). A script that
 /// fails to load says why once, and stays out until it is edited.
 unsafe fn load_scripts() {
     let Some(d) = winrust_common::mods::dir() else { return };
-    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = fs::read_dir(d).into_iter().flatten().flatten()
+    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = fs::read_dir(&d).into_iter().flatten().flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rhai")))
         .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
         .collect();
@@ -630,7 +632,8 @@ unsafe fn load_scripts() {
             out.push(keep.clone());
             continue;
         }
-        let loaded = fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|src| script::load(&src, &host()));
+        let ctx = script::Ctx { name: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), dir: d.clone() };
+        let loaded = fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|src| script::load(&src, std::sync::Arc::new(script_host::WinHost), ctx));
         match loaded {
             Ok(sc) => out.push((p, t, Some(std::sync::Arc::new(sc)))),
             Err(e) => {
@@ -781,6 +784,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     refresh(h);
                 }
                 T_ANIM => step(h),
+                mods_rt::T_MODS => mods_rt::tick(),
                 T_CARET => {
                     st(|s| s.caret = !s.caret);
                     InvalidateRect(h, null(), 0);
@@ -791,6 +795,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_CHAR => {
             on_char(h, wp as u16);
+            0
+        }
+        mods_rt::WM_EXPAND => {
+            mods_rt::expand(wp);
+            0
+        }
+        0x031D => {
+            mods_rt::clipboard_changed(); // WM_CLIPBOARDUPDATE: a mod listens to `on clipboard`
             0
         }
         WM_MODGOT => {
@@ -1877,6 +1889,9 @@ fn search_host_guard() {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--check") {
+        std::process::exit(mods_rt::check_cli(&std::env::args().nth(2).unwrap_or_default()));
+    }
     if std::env::args().nth(1).as_deref() == Some("--autostart") {
         let exe = std::env::current_exe().unwrap();
         let ok = std::process::Command::new("reg")

@@ -7,7 +7,7 @@ pub const TAG: char = '\u{1}';
 /// The command of a script mod's hotkey or search command: "rhai:<script>:<h|c><index>" (rs-launcher calls the closure).
 pub const SCRIPT: &str = "rhai:";
 
-fn row(title: &str, sub: &str, glyph: &str, act: &str) -> String {
+pub fn row(title: &str, sub: &str, glyph: &str, act: &str) -> String {
     format!("{TAG}{title}{TAG}{sub}{TAG}{glyph}{TAG}{act}")
 }
 

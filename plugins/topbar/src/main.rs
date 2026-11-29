@@ -20,6 +20,7 @@ extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
 mod clip;
+mod widgets; // the mods' widgets on the bar
 mod hist;
 mod fly;
 mod quick;
@@ -1582,6 +1583,7 @@ struct Layout {
     power: (i32, i32),
     apps: (i32, i32),
     sys: (i32, i32),
+    wid: (i32, i32), // the mods' widgets, between the tray icons and the system group
     clock: (i32, i32),
 }
 
@@ -1663,7 +1665,8 @@ fn layout(w: i32) -> Layout {
     let clock = (w - sc(6) - clock_w(), w - sc(6));
     let power = (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4));
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
-    let apps = (sys.0 - sc(24) * tray_count() as i32, sys.0);
+    let wid = (sys.0 - widgets::width(), sys.0);
+    let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
     let margin = (w - apps.0) + sc(8); // keep the button group centered and clear of both sides
     let sl = i18n::style::start_left();
     let btns_len = BTNS.with_borrow(|b| b.len()) as i32;
@@ -1684,7 +1687,7 @@ fn layout(w: i32) -> Layout {
     let left_min = gear_x + sc(GEAR_X.1 + 6);
     let x0 = if i18n::style::align_left() { 0 } else { centered }.min(right_limit).max(left_min); // clear of the gear (and Start if pinned left)
     let start_x = if sl { start_left_x } else { x0 + LEAD * (bw + gap) };
-    Layout { gear_x, start_x, x0, bw, gap, power, apps, sys, clock }
+    Layout { gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock }
 }
 
 unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
@@ -1716,6 +1719,9 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         let d = x - l.sys.0;
         let (lw, ww) = (sc(SYS_LANG), sc(SYS_WIFI));
         return if d < lw { LANG } else if d < lw + ww { WIFI_I } else if d < lw + ww + sc(SYS_VOL) { VOL_I } else if BAT.get().0 >= 0 { BAT_I } else { NONE };
+    }
+    if x >= l.wid.0 {
+        return NONE; // a widget is text only
     }
     if x >= l.apps.0 {
         return TAPP + (x - l.apps.0) / sc(24);
@@ -2471,6 +2477,7 @@ unsafe fn paint(hwnd: HWND) {
         }
     });
 
+    widgets::paint(dc, l.wid.0, top, bot);
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
@@ -3377,6 +3384,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             hide_taskbar_if_shown();
             if work_area_drifted() { place(hwnd); }
             refresh_status();
+            if widgets::poll() {
+                // a mod's widget text changed (a file date check, once a second); this tick may run on another window
+                InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+            }
             if TICK.get() % 5 == 0 {
                 refresh_windows(); // safety net for a window event the hook did not report
             }

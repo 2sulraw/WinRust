@@ -36,8 +36,11 @@ pub enum Hit {
     Tab(u8),
     Card(usize),   // index into the visible list
     Button(usize), // its Install / Remove button
+    Logs(usize),     // an installed script mod's log
+    Settings(usize), // its settings file (once the mod has made one)
     Folder,
     Howto,
+    NewMod,
 }
 
 #[derive(Default)]
@@ -97,6 +100,37 @@ fn button_rect((_, _, r, b): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
     (r - 18 - 128, b - 18 - 34, r - 18, b - 18)
 }
 
+/// The small round buttons left of Install / Remove: 0 the log, 1 the settings.
+fn tool_rect(card: (i32, i32, i32, i32), k: i32) -> (i32, i32, i32, i32) {
+    let b = button_rect(card);
+    let r = b.0 - 10 - k * 44;
+    (r - 34, b.1, r, b.3)
+}
+
+/// Where an installed mod keeps its own files (script.rs).
+fn ctx_of(file: &str) -> Option<script::Ctx> {
+    let stem = file.strip_suffix(".rhai")?;
+    Some(script::Ctx { name: stem.to_string(), dir: mods::dir()? })
+}
+
+/// Opens a text file of a mod in Notepad (a .log / .ini / .rhai may have no app of its own), making it first if needed.
+unsafe fn edit(path: &std::path::Path, default: &str) {
+    if !path.exists() {
+        let _ = fs::create_dir_all(path.parent().unwrap());
+        let _ = fs::write(path, default);
+    }
+    ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("notepad.exe").as_ptr(), wide(&format!("\"{}\"", path.display())).as_ptr(), null(), SW_SHOWNORMAL);
+}
+
+/// "New mod": the template as a new file in the mods folder, open in Notepad. It loads the next time the card opens.
+unsafe fn new_mod() {
+    let Some(d) = mods::dir() else { return };
+    let p = (1..100).map(|i| d.join(if i == 1 { "my-mod.rhai".to_string() } else { format!("my-mod-{i}.rhai") })).find(|p| !p.exists());
+    if let Some(p) = p {
+        edit(&p, script::TEMPLATE);
+    }
+}
+
 fn shown() -> Vec<usize> {
     ss(|s| match &s.list {
         Some(Some(l)) => visible(l, &s.filter, s.tab, mods::installed),
@@ -119,10 +153,24 @@ fn hits() -> Vec<((i32, i32, i32, i32), Hit)> {
         }
         v.push((r, Hit::Card(k)));
         v.push((button_rect(r), Hit::Button(k)));
+        if let Some(c) = tools_of(k) {
+            v.push((tool_rect(r, 0), Hit::Logs(k)));
+            if c.settings_file().exists() {
+                v.push((tool_rect(r, 1), Hit::Settings(k)));
+            }
+        }
     }
     v.push(((SIDE - 6, SH - FOOT_H + 8, SIDE + 160, SH - 8), Hit::Folder));
     v.push(((SIDE + 172, SH - FOOT_H + 8, SIDE + 380, SH - 8), Hit::Howto));
+    v.push(((SIDE + 392, SH - FOOT_H + 8, SIDE + 560, SH - 8), Hit::NewMod));
     v
+}
+
+/// The installed script mod of visible card `k`, if it is one: it gets the log / settings buttons.
+fn tools_of(k: usize) -> Option<script::Ctx> {
+    let i = *shown().get(k)?;
+    let file = ss(|s| s.list.as_ref()?.as_ref()?.get(i).map(|e| e.0.file.clone()))?;
+    mods::installed(&file).then(|| ctx_of(&file)).flatten()
 }
 
 fn hit_at(x: i32, y: i32) -> Option<Hit> {
@@ -310,6 +358,17 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
                 quick_act(main, &format!("modadd:{v}:{}", e.file)); // download on a thread → mod_got → refresh()
             }
         }
+        Some(Hit::Logs(k)) => {
+            if let Some(c) = tools_of(k) {
+                edit(&c.log_file(), "");
+            }
+        }
+        Some(Hit::Settings(k)) => {
+            if let Some(c) = tools_of(k) {
+                edit(&c.settings_file(), "");
+            }
+        }
+        Some(Hit::NewMod) => new_mod(),
         Some(Hit::Folder) => quick_act(main, "mods"),
         Some(Hit::Howto) => _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(mods::HOWTO).as_ptr(), null(), null(), SW_SHOWNORMAL),
         _ => return,
@@ -425,8 +484,21 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
         let by = if e.author.is_empty() { kind.to_string() } else { tf!("{kind}  ·  {}", "{kind}  ·  {}", ja: "{kind}  ·  {}", pt: "{kind}  ·  {}", zh: "{kind}  ·  {}", e.author) };
         text(dc, fonts[F_SMALL], dim, rect((r.0 + 86, r.1 + 46, r.2 - 18, r.1 + 68)), &by, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         text(dc, fonts[F_BODY], mix(dim, txt, 0.25), rect((r.0 + 18, r.1 + 82, r.2 - 18, b.1 - 6)), &e.desc, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+        let tools = if inst { tools_of(k) } else { None };
+        let mut free = b.0 - 10;
+        if let Some(c) = &tools {
+            for (n, (glyph, hit, show)) in [("\u{E9D9}", Hit::Logs(k), true), ("\u{E713}", Hit::Settings(k), c.settings_file().exists())].into_iter().enumerate() {
+                if !show {
+                    continue;
+                }
+                let tr = tool_rect(r, n as i32);
+                rr(g, tr, 17, if hover == Some(hit) { mix(card_bg, txt, 0.18) } else { mix(card_bg, txt, 0.08) });
+                text(dc, fonts[F_GLYPH], txt, rect(tr), glyph, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                free = tr.0 - 10;
+            }
+        }
         if inst {
-            text(dc, fonts[F_SMALL], acc, rect((r.0 + 18, b.1, b.0 - 10, b.3)), &format!("\u{25CF}  {}", t!("Установлен", "Installed", ja: "インストール済み", pt: "Instalado", zh: "已安装")), DT_SINGLELINE | DT_VCENTER);
+            text(dc, fonts[F_SMALL], acc, rect((r.0 + 18, b.1, free, b.3)), &format!("\u{25CF}  {}", t!("Установлен", "Installed", ja: "インストール済み", pt: "Instalado", zh: "已安装")), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }
     // scrollbar
@@ -486,7 +558,8 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     fill(dc, p(SIDE), p(SH - FOOT_H), p(SW - SIDE), p(SH - FOOT_H) + 1, line);
     for (hit, glyph, label, l, r) in [
         (Hit::Folder, "\u{E838}", t!("Папка модов", "Mods folder", ja: "MOD フォルダー", pt: "Pasta de mods", zh: "模组文件夹"), SIDE, SIDE + 160),
-        (Hit::Howto, "\u{E70F}", t!("Сделать свой мод", "Make your own mod", ja: "自分の MOD を作る", pt: "Criar seu mod", zh: "制作自己的模组"), SIDE + 172, SIDE + 380),
+        (Hit::Howto, "\u{E897}", t!("Как писать моды", "How to write mods", ja: "MOD の書き方", pt: "Como escrever mods", zh: "如何编写模组"), SIDE + 172, SIDE + 380),
+        (Hit::NewMod, "\u{E70F}", t!("Новый мод", "New mod", ja: "新しい MOD", pt: "Novo mod", zh: "新建模组"), SIDE + 392, SIDE + 560),
     ] {
         let c = if hover == Some(hit) { acc } else { dim };
         text(dc, fonts[F_GLYPH], c, rect((l, SH - FOOT_H, l + 22, SH)), glyph, DT_SINGLELINE | DT_VCENTER);
