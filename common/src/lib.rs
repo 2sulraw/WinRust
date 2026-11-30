@@ -1,8 +1,8 @@
 //! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
 //! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 //!
-//! English by default; Russian, Japanese, Portuguese (Brazil) or Simplified Chinese when %ProgramData%\WinRust\lang.txt
-//! contains "ru", "ja", "pt" or "zh" (the language list in the installer and in rust-settings writes it).
+//! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
+//! installer and in rust-settings); until one is picked, the Windows display language (English if untranslated).
 //! Every program follows a switch live: the file is read again at most once a second, and the switch broadcasts the
 //! "style changed" message (`style::msg()`, which makes windows repaint and re-read it at once).
 use std::{
@@ -51,7 +51,7 @@ pub fn reveal(path: &str) {
     };
 }
 
-/// The UI languages. English by default; the choice lives in %ProgramData%\WinRust\lang.txt.
+/// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\WinRust\lang.txt.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
     En,
@@ -117,12 +117,40 @@ pub fn lang() -> Lang {
         3 => Lang::Pt,
         4 => Lang::Zh,
         _ => {
-            let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Lang::En, |s| Lang::parse(&s));
+            let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(system_lang, |s| Lang::parse(&s));
             LANG.store(l as u8, Relaxed);
             LANG_AT.store(now_ms(), Relaxed);
             l
         }
     }
+}
+
+/// Until a language is picked (no lang.txt yet, e.g. the installer's first start): the Windows display language,
+/// English when we have no translation for it (#172).
+fn system_lang() -> Lang {
+    lang_of_langid(unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
+/// The language of a Windows LANGID, by its primary language (the low 10 bits).
+fn lang_of_langid(id: u16) -> Lang {
+    match id & 0x3FF {
+        0x19 => Lang::Ru,
+        0x11 => Lang::Ja,
+        0x16 => Lang::Pt,
+        0x04 => Lang::Zh,
+        _ => Lang::En,
+    }
+}
+
+#[test]
+fn langid_maps_to_ui_language() {
+    assert_eq!(lang_of_langid(0x0419), Lang::Ru); // ru-RU
+    assert_eq!(lang_of_langid(0x0411), Lang::Ja);
+    assert_eq!(lang_of_langid(0x0416), Lang::Pt); // pt-BR
+    assert_eq!(lang_of_langid(0x0816), Lang::Pt); // pt-PT
+    assert_eq!(lang_of_langid(0x0804), Lang::Zh); // zh-CN
+    assert_eq!(lang_of_langid(0x0409), Lang::En);
+    assert_eq!(lang_of_langid(0x0405), Lang::En); // cs-CZ: no translation yet
 }
 
 fn now_ms() -> u64 {

@@ -101,17 +101,17 @@ Medições pontuais em uma única máquina (Windows 11 IoT Enterprise 10.0.26300
 
 | O quê | Windows | WinRust | Diferença |
 |---|---|---|---|
-| Pesquisa de arquivos (rust-search em todo o C: vs `dir /s` em uma pasta) | 8.340 ms | 45 ms | **99,5%** mais rápido |
-| Igual, contra `Get-ChildItem -Recurse` | 16.200 – 28.600 ms | 45 ms | **99,7–99,8%** mais rápido |
-| Abrir uma janela de pasta (rust-explorer, mediana de 5 execuções) | 420 ms | 60 ms | **86%** mais rápido |
-| Memória do shell (topbar + rust-explorer + rs-shell + reshell vs explorer.exe) | 366 MB | 46 MB | **87%** menos |
-| Igual, mais o índice de pesquisa (53 MB) | 366 MB | 99 MB | **73%** menos |
-| Tamanho do binário do gerenciador de arquivos (agora com ZIP e 7z dentro) | 3.280 KB | 1.179 KB | **64%** menor |
-| Tamanho do binário do gerenciador de tarefas | 5.791 KB | 954 KB | **84%** menor |
+| Pesquisa de arquivos (rust-search em todo o C: vs `dir /s` em uma pasta) | 8.340 ms | 45 ms | **185×** · 99,5% mais rápido |
+| Igual, contra `Get-ChildItem -Recurse` | 16.200 – 28.600 ms | 45 ms | **360–636×** · 99,7–99,8% mais rápido |
+| Abrir uma janela de pasta (rust-explorer, mediana de 5 execuções) | 420 ms | 60 ms | **7×** · 86% mais rápido |
+| Memória do shell (topbar + rust-explorer + rs-shell + reshell vs explorer.exe) | 366 MB | 46 MB | **8×** · 87% menos |
+| Igual, mais o índice de pesquisa (53 MB) | 366 MB | 99 MB | **3,7×** · 73% menos |
+| Tamanho do binário do gerenciador de arquivos (agora com ZIP e 7z dentro) | 3.280 KB | 1.179 KB | **2,8×** · 64% menor |
+| Tamanho do binário do gerenciador de tarefas | 5.791 KB | 954 KB | **6×** · 84% menor |
 | CPU ociosa da barra (topbar após otimização, % de um núcleo) | 0,00–0,10% (explorer) | 0,05–0,10% | no mesmo nível do Explorer |
-| Copiar 5.000 arquivos pequenos, ~160 MB (rust-explorer: IFileOperation, o motor do Explorer, vs copiador próprio) | 16,3 s | 2,3 s | **86%** mais rápido (7x) |
+| Copiar 5.000 arquivos pequenos, ~160 MB (rust-explorer: IFileOperation, o motor do Explorer, vs copiador próprio) | 16,3 s | 2,3 s | **7×** · 86% mais rápido |
 | Copiar um arquivo de 1 GB (idem) | 0,58 s | 0,60 s | igual |
-| Compactar os mesmos 5.000 arquivos em ZIP (`Compress-Archive` vs Compactar em ZIP do rust-explorer) | 48,4 s | 0,75 s | **98%** mais rápido (64x) |
+| Compactar os mesmos 5.000 arquivos em ZIP (`Compress-Archive` vs Compactar em ZIP do rust-explorer) | 48,4 s | 0,75 s | **64×** · 98% mais rápido |
 
 Resumindo: **64–99% mais rápido ou menor nos testes de tamanho/velocidade, igual na CPU ociosa e na cópia de um arquivo grande.** Ressalvas: o rs pesquisa um índice MFT pronto (e paga 53 MB de memória por isso), enquanto `dir` e PowerShell percorrem o disco do zero; o explorer.exe continuava rodando com suas janelas durante o teste, então o ganho de memória está um pouco exagerado; a Pesquisa do Windows e o Gerenciador de Tarefas original não foram comparados. As execuções de cópia e ZIP (`cargo test -p rust-explorer --release bench -- --ignored`) foram únicas, com dados recém-gravados, então os dois lados leram do cache de memória; nosso ZIP saiu um pouco maior (0,9 MB contra 0,7 MB) porque cada arquivo é compactado em seu próprio núcleo.
 

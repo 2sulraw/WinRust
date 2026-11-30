@@ -375,6 +375,7 @@ unsafe fn run_selected(h: HWND, admin: bool) {
 unsafe fn start_cmd(line: &str, admin: bool) -> bool {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
     let (file, args) = run::split_cmd(&run::expand(line), |p| std::path::Path::new(p).exists());
+    let (file, args) = run::control_applet(file, args);
     let (verb, file_w, args_w, dir_w) = (wide(if admin { "runas" } else { "open" }), wide(&file), wide(&args), wide(&std::env::var("USERPROFILE").unwrap_or_default()));
     let mut ei: SHELLEXECUTEINFOW = zeroed();
     ei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;

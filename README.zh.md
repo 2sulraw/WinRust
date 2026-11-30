@@ -99,17 +99,17 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 | 项目 | Windows | WinRust | 差别 |
 |---|---|---|---|
-| 文件搜索（rust-search 搜遍整个 C: vs `dir /s` 搜一个文件夹） | 8,340 ms | 45 ms | **快 99.5%** |
-| 同上 vs `Get-ChildItem -Recurse` | 16,200 – 28,600 ms | 45 ms | **快 99.7–99.8%** |
-| 打开一个文件夹窗口（rust-explorer，5 次的中位数） | 420 ms | 60 ms | **快 86%** |
-| 外壳内存（topbar + rust-explorer + rs-shell + reshell vs explorer.exe） | 366 MB | 46 MB | **少 87%** |
-| 同上，再加上搜索索引（53 MB） | 366 MB | 99 MB | **少 73%** |
-| 文件管理器二进制大小（现在内含 ZIP 和 7z） | 3,280 KB | 1,179 KB | **小 64%** |
-| 任务管理器二进制大小 | 5,791 KB | 954 KB | **小 84%** |
+| 文件搜索（rust-search 搜遍整个 C: vs `dir /s` 搜一个文件夹） | 8,340 ms | 45 ms | **185×** · 快 99.5% |
+| 同上 vs `Get-ChildItem -Recurse` | 16,200 – 28,600 ms | 45 ms | **360–636×** · 快 99.7–99.8% |
+| 打开一个文件夹窗口（rust-explorer，5 次的中位数） | 420 ms | 60 ms | **7×** · 快 86% |
+| 外壳内存（topbar + rust-explorer + rs-shell + reshell vs explorer.exe） | 366 MB | 46 MB | **8×** · 少 87% |
+| 同上，再加上搜索索引（53 MB） | 366 MB | 99 MB | **3.7×** · 少 73% |
+| 文件管理器二进制大小（现在内含 ZIP 和 7z） | 3,280 KB | 1,179 KB | **2.8×** · 小 64% |
+| 任务管理器二进制大小 | 5,791 KB | 954 KB | **6×** · 小 84% |
 | 栏的闲置 CPU（优化后的 topbar，单核百分比） | 0.00–0.10%（explorer） | 0.05–0.10% | 与资源管理器相当 |
-| 复制 5,000 个小文件，约 160 MB（rust-explorer：IFileOperation，即资源管理器的引擎，vs 它自带的复制引擎） | 16.3 s | 2.3 s | **快 86%（7 倍）** |
+| 复制 5,000 个小文件，约 160 MB（rust-explorer：IFileOperation，即资源管理器的引擎，vs 它自带的复制引擎） | 16.3 s | 2.3 s | **7×** · 快 86% |
 | 复制一个 1 GB 的文件（同上） | 0.58 s | 0.60 s | 持平 |
-| 把同样的 5,000 个文件打成 ZIP（`Compress-Archive` vs rust-explorer 的压缩为 ZIP） | 48.4 s | 0.75 s | **快 98%（64 倍）** |
+| 把同样的 5,000 个文件打成 ZIP（`Compress-Archive` vs rust-explorer 的压缩为 ZIP） | 48.4 s | 0.75 s | **64×** · 快 98% |
 
 一句话：**在大小/速度测试里快或小 64–99%，在闲置 CPU 和复制单个大文件上与资源管理器持平。** 需要注意：rs 搜索的是一份现成的 MFT 索引（为此占用 53 MB 内存），而 `dir` 和 PowerShell 要从头遍历磁盘；测试时 explorer.exe 还开着窗口在运行，所以内存上的优势被略微夸大了；没有与 Windows 搜索和系统自带的任务管理器对比。复制和 ZIP 测试（`cargo test -p rust-explorer --release bench -- --ignored`）是对刚写入的数据各跑一次，两边都从内存缓存里读；我们的 ZIP 略大（0.9 MB vs 0.7 MB），因为每个文件都在自己的核心上单独压缩。
 
