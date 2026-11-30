@@ -1,18 +1,22 @@
 //! topbar: settings (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
-/// The gear's menu: a short main page that leads to pages for the theme, the colours, the templates and the bar itself
-/// (the look is saved for the other WinRust programs too). Picking on a page keeps it open, so choices can be tried in a row.
+/// The gear's menu: one short page in plain words, each row showing its current value on the right. A row with "›" opens
+/// a small page of choices; picking there keeps the page open, so choices can be tried in a row.
 pub(crate) unsafe fn style_menu() {
+    use i18n::style as st;
     let items = vec![
         fly::MItem::head(t!("Внешний вид", "Look", ja: "外観", pt: "Aparência", zh: "外观")),
         fly::MItem::new(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题")).hint(style_name(style())).swatch(i18n::style::pal().accent),
         fly::MItem::new(t!("Цвета и прозрачность", "Colors and transparency", ja: "色と透明度", pt: "Cores e transparência", zh: "颜色与透明度")).hint("›"),
-        fly::MItem::new(t!("Шаблоны", "Templates", ja: "テンプレート", pt: "Modelos", zh: "模板")).hint("›"),
+        fly::MItem::new(t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观")).hint("›"),
         fly::MItem::new(t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言")).hint(i18n::lang().name()),
         fly::MItem::head(t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏")).sep(),
-        fly::MItem::new(t!("Положение, размер, поведение", "Position, size, behavior", ja: "位置、サイズ、動作", pt: "Posição, tamanho, comportamento", zh: "位置、大小、行为")).hint("›"),
-        fly::MItem::new(t!("Разложить окна плиткой", "Tile the windows", ja: "ウィンドウを並べて表示", pt: "Lado a lado", zh: "平铺窗口")).hint("Ctrl+Alt+T"),
+        fly::MItem::new(t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置")).hint(side_name(st::side())),
+        fly::MItem::new(t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小")).hint(format!("{} · {} %", size_name(st::bar_size()), st::icon_size())),
+        fly::MItem::new(t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮")).hint(if st::align_left() { t!("слева", "left", ja: "左", pt: "à esquerda", zh: "靠左") } else { t!("по центру", "centered", ja: "中央", pt: "no centro", zh: "居中") }),
+        fly::MItem::new(t!("Прятать панель, пока она не нужна", "Hide the bar until needed", ja: "必要なときだけバーを表示", pt: "Esconder a barra até ser necessária", zh: "不用时隐藏任务栏")).on(st::autohide()),
+        fly::MItem::new(t!("Окна и мониторы", "Windows and monitors", ja: "ウィンドウとモニター", pt: "Janelas e monitores", zh: "窗口与显示器")).hint("›"),
         fly::MItem::new(t!("Сбросить всё по умолчанию…", "Reset everything to defaults…", ja: "すべて初期設定に戻す…", pt: "Restaurar tudo ao padrão…", zh: "将所有设置恢复默认…")).danger().sep(),
     ];
     gear_page("\u{E713}", t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置"), t!("Вид панели и программ WinRust", "Look of the bar and the WinRust programs", ja: "バーと WinRust プログラムの外観", pt: "Aparência da barra e dos programas da WinRust", zh: "任务栏与 WinRust 程序的外观"), items, |i| match i {
@@ -20,9 +24,16 @@ pub(crate) unsafe fn style_menu() {
         2 => colors_page(),
         3 => templates_page(),
         4 => language_page(),
-        6 => bar_page(),
-        7 => tile_windows(),
-        8 => reset_page(),
+        6 => side_page(),
+        7 => size_page(),
+        8 => buttons_page(),
+        9 => {
+            st::set_autohide(!st::autohide()); // the reserved strip comes or goes with it
+            relook(true);
+            style_menu();
+        }
+        10 => windows_page(),
+        11 => reset_page(),
         _ => {}
     });
 }
@@ -92,60 +103,116 @@ pub(crate) unsafe fn theme_page() {
     });
 }
 
-pub(crate) unsafe fn bar_page() {
+pub(crate) fn side_name(s: i18n::style::Side) -> &'static str {
+    use i18n::style::Side::*;
+    match s {
+        Bottom => t!("Снизу", "Bottom", ja: "下", pt: "Embaixo", zh: "底部"),
+        Top => t!("Сверху", "Top", ja: "上", pt: "Em cima", zh: "顶部"),
+        Left => t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左侧"),
+        Right => t!("Справа", "Right", ja: "右", pt: "Direita", zh: "右侧"),
+    }
+}
+
+pub(crate) fn size_name(n: u8) -> &'static str {
+    match n {
+        0 => t!("Маленькая", "Small", ja: "小", pt: "Pequena", zh: "小"),
+        2 => t!("Большая", "Large", ja: "大", pt: "Grande", zh: "大"),
+        _ => t!("Обычная", "Normal", ja: "通常", pt: "Normal", zh: "正常"),
+    }
+}
+
+/// Which edge of the screen the bar sits on.
+pub(crate) unsafe fn side_page() {
     use i18n::style::{self as st, Side};
-    let sides = [Side::Bottom, Side::Top, Side::Left, Side::Right];
-    let items = vec![
-        back(),
-        fly::MItem::head(t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置")).sep(),
-        fly::MItem::new(t!("Снизу", "Bottom", ja: "下", pt: "Embaixo", zh: "底部")).on(st::side() == Side::Bottom),
-        fly::MItem::new(t!("Сверху", "Top", ja: "上", pt: "Em cima", zh: "顶部")).on(st::side() == Side::Top),
-        fly::MItem::new(t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左侧")).on(st::side() == Side::Left),
-        fly::MItem::new(t!("Справа", "Right", ja: "右", pt: "Direita", zh: "右侧")).on(st::side() == Side::Right),
-        fly::MItem::head(t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小")),
-        fly::MItem::new(t!("Маленькая", "Small", ja: "小", pt: "Pequeno", zh: "小")).on(st::bar_size() == 0),
-        fly::MItem::new(t!("Обычная", "Normal", ja: "通常", pt: "Normal", zh: "正常")).on(st::bar_size() == 1),
-        fly::MItem::new(t!("Большая", "Large", ja: "大", pt: "Grande", zh: "大")).on(st::bar_size() == 2),
-        fly::MItem::new(format!("{} ({} %)", t!("Размер значков", "Icon size", ja: "アイコンのサイズ", pt: "Tamanho dos ícones", zh: "图标大小"), st::icon_size())).hint("›"),
-        fly::MItem::head(t!("Поведение", "Behavior", ja: "動作", pt: "Comportamento", zh: "行为")),
-        fly::MItem::new(t!("Скрывать автоматически", "Hide automatically", ja: "自動的に隠す", pt: "Ocultar automaticamente", zh: "自动隐藏")).on(st::autohide()),
-        fly::MItem::new(t!("Кнопки слева, как в Windows 10", "Buttons on the left, like Windows 10", ja: "ボタンを左に配置 (Windows 10 風)", pt: "Botões à esquerda, como no Windows 10", zh: "按钮靠左，如同 Windows 10")).on(st::align_left()),
-        fly::MItem::new(t!("Кнопка Пуск слева", "Start button on the left", ja: "スタートボタンを左に配置", pt: "Botão Iniciar à esquerda", zh: "开始按钮靠左")).on(st::start_left()),
-        fly::MItem::new(t!("Alt+Tab: только этот монитор", "Alt+Tab: this monitor only", ja: "Alt+Tab: このモニターのみ", pt: "Alt+Tab: somente este monitor", zh: "Alt+Tab：仅限此显示器")).on(st::alttab_per_monitor()),
-        fly::MItem::new(t!("Окна прилипают к краям и друг к другу", "Windows stick to edges and each other", ja: "ウィンドウを端やほかのウィンドウに吸着", pt: "Janelas grudam nas bordas e umas nas outras", zh: "窗口吸附到屏幕边缘和其他窗口")).on(crate::stick()),
-        fly::MItem::new(t!("Панель на всех мониторах", "Bar on every monitor", ja: "すべてのモニターにバーを表示", pt: "Barra em todos os monitores", zh: "在所有显示器上显示任务栏")).on(second::enabled()),
-        fly::MItem::new(t!("Кнопки перезагрузки и выключения", "Restart and shut down buttons", ja: "再起動とシャットダウンのボタン", pt: "Botões de reiniciar e desligar", zh: "重启和关机按钮")).on(crate::power_shown()),
-    ];
-    gear_page("\u{E8A1}", t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏"), t!("Где она, какого размера и как себя ведёт", "Where it sits, its size and behavior", ja: "配置場所、サイズ、動作", pt: "Onde fica, seu tamanho e comportamento", zh: "其位置、大小和行为"), items, move |i| {
-        match i {
-            2..=5 => st::set_side(sides[i - 2]),
-            7..=9 => st::set_bar_size((i - 7) as u8),
-            10 => return icon_size_page(),
-            12 => st::set_autohide(!st::autohide()), // the reserved strip comes or goes with it
-            13 => st::set_align_left(!st::align_left()),
-            14 => st::set_start_left(!st::start_left()),
-            15 => st::set_alttab_per_monitor(!st::alttab_per_monitor()),
-            16 => crate::set_stick(!crate::stick()),
-            17 => second::set_enabled(!second::enabled()),
-            18 => crate::set_power_shown(!crate::power_shown()),
-            _ => return style_menu(),
-        }
-        relook(i != 15 && i != 16);
-        bar_page();
+    const SIDES: [Side; 4] = [Side::Bottom, Side::Top, Side::Left, Side::Right];
+    let mut items = vec![back()];
+    for (k, &s) in SIDES.iter().enumerate() {
+        let it = fly::MItem::new(side_name(s)).on(st::side() == s);
+        items.push(if k == 0 { it.sep() } else { it });
+    }
+    gear_page("\u{E8A1}", t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置"), t!("У какого края экрана", "Which edge of the screen", ja: "画面のどの端に置くか", pt: "Em qual borda da tela", zh: "位于屏幕哪一边"), items, |i| {
+        let Some(&s) = i.checked_sub(1).and_then(|k| SIDES.get(k)) else { return style_menu() };
+        st::set_side(s);
+        relook(true);
+        side_page();
     });
 }
 
-pub(crate) unsafe fn icon_size_page() {
+/// The bar's thickness and the size of the icons on it, on one page.
+pub(crate) unsafe fn size_page() {
     use i18n::style as st;
-    const SIZES: [u8; 6] = [50, 60, 70, 80, 90, 100];
-    let mut items = vec![back(), fly::MItem::head(t!("Размер значков", "Icon size", ja: "アイコンのサイズ", pt: "Tamanho dos ícones")).sep()];
-    items.extend(SIZES.iter().map(|&size| fly::MItem::new(format!("{size} %")).on(st::icon_size() == size)));
-    gear_page("\u{E8A1}", t!("Размер значков", "Icon size", ja: "アイコンのサイズ", pt: "Tamanho dos ícones"), t!("Размер значков на панели", "Size of icons on the bar", ja: "バーのアイコンサイズ", pt: "Tamanho dos ícones na barra"), items, move |i| {
-        let Some(&size) = i.checked_sub(2).and_then(|n| SIZES.get(n)) else { return bar_page() };
-        st::set_icon_size(size);
-        reload_icons();
-        relook(false);
-        icon_size_page();
+    const ICONS: [u8; 6] = [50, 60, 70, 80, 90, 100];
+    let mut items = vec![back(), fly::MItem::head(t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏")).sep()];
+    items.extend((0..3u8).map(|n| fly::MItem::new(size_name(n)).on(st::bar_size() == n)));
+    items.push(fly::MItem::head(t!("Значки", "Icons", ja: "アイコン", pt: "Ícones", zh: "图标")));
+    items.extend(ICONS.iter().map(|&v| fly::MItem::new(format!("{v} %")).on(st::icon_size() == v)));
+    gear_page("\u{E740}", t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), t!("Толщина панели и размер значков", "How thick the bar is and how big its icons are", ja: "バーの太さとアイコンの大きさ", pt: "Espessura da barra e tamanho dos ícones", zh: "任务栏粗细与图标大小"), items, |i| {
+        match i {
+            2..=4 => {
+                st::set_bar_size((i - 2) as u8);
+                relook(true);
+            }
+            _ => {
+                let Some(&v) = i.checked_sub(6).and_then(|k| ICONS.get(k)) else { return style_menu() };
+                st::set_icon_size(v);
+                reload_icons();
+                relook(false);
+            }
+        }
+        size_page();
+    });
+}
+
+/// Where the buttons sit and which extra buttons the bar shows.
+pub(crate) unsafe fn buttons_page() {
+    use i18n::style as st;
+    let items = vec![
+        back(),
+        fly::MItem::head(t!("Кнопки программ", "App buttons", ja: "アプリのボタン", pt: "Botões dos aplicativos", zh: "应用按钮")).sep(),
+        fly::MItem::new(t!("По центру, как в Windows 11", "Centered, like Windows 11", ja: "中央 (Windows 11 風)", pt: "No centro, como no Windows 11", zh: "居中，如同 Windows 11")).on(!st::align_left()),
+        fly::MItem::new(t!("Слева, как в Windows 10", "On the left, like Windows 10", ja: "左 (Windows 10 風)", pt: "À esquerda, como no Windows 10", zh: "靠左，如同 Windows 10")).on(st::align_left()),
+        fly::MItem::head(t!("Кнопка Пуск", "Start button", ja: "スタート ボタン", pt: "Botão Iniciar", zh: "开始按钮")),
+        fly::MItem::new(t!("Вместе с кнопками программ", "With the app buttons", ja: "アプリのボタンと一緒", pt: "Junto com os botões dos aplicativos", zh: "与应用按钮在一起")).on(!st::start_left()),
+        fly::MItem::new(t!("Отдельно, в самом углу", "On its own, in the corner", ja: "単独で隅に配置", pt: "Sozinho, no canto", zh: "单独放在角落")).on(st::start_left()),
+        fly::MItem::head(t!("Ещё", "Extra", ja: "その他", pt: "Extras", zh: "其他")),
+        fly::MItem::new(t!("Кнопки перезагрузки и выключения", "Restart and shut down buttons", ja: "再起動とシャットダウンのボタン", pt: "Botões de reiniciar e desligar", zh: "重启和关机按钮")).on(crate::power_shown()),
+    ];
+    gear_page("\u{E8A9}", t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮"), t!("Где они стоят и какие видны", "Where they sit and which are shown", ja: "ボタンの位置と表示するもの", pt: "Onde ficam e quais aparecem", zh: "按钮的位置以及显示哪些"), items, |i| {
+        match i {
+            2 | 3 => st::set_align_left(i == 3),
+            5 | 6 => st::set_start_left(i == 6),
+            8 => crate::set_power_shown(!crate::power_shown()),
+            _ => return style_menu(),
+        }
+        relook(true);
+        buttons_page();
+    });
+}
+
+/// How windows behave and where the bar shows up on several monitors.
+pub(crate) unsafe fn windows_page() {
+    use i18n::style as st;
+    let items = vec![
+        back(),
+        fly::MItem::head(t!("Окна", "Windows", ja: "ウィンドウ", pt: "Janelas", zh: "窗口")).sep(),
+        fly::MItem::new(t!("Прилипают к краям экрана и друг к другу", "Snap to screen edges and to each other", ja: "画面の端やほかのウィンドウに吸着", pt: "Grudam nas bordas da tela e umas nas outras", zh: "吸附到屏幕边缘和其他窗口")).on(crate::stick()),
+        fly::MItem::new(t!("Разложить открытые окна плиткой", "Tile the open windows", ja: "開いているウィンドウを並べて表示", pt: "Organizar as janelas abertas lado a lado", zh: "平铺打开的窗口")).hint("Ctrl+Alt+T"),
+        fly::MItem::head(t!("Несколько мониторов", "Several monitors", ja: "複数のモニター", pt: "Vários monitores", zh: "多显示器")),
+        fly::MItem::new(t!("Панель на каждом мониторе", "A bar on every monitor", ja: "すべてのモニターにバー", pt: "Uma barra em cada monitor", zh: "每个显示器都有任务栏")).on(second::enabled()),
+        fly::MItem::new(t!("Alt+Tab показывает окна только своего монитора", "Alt+Tab shows only the windows of its monitor", ja: "Alt+Tab はそのモニターのウィンドウだけを表示", pt: "Alt+Tab mostra só as janelas do próprio monitor", zh: "Alt+Tab 只显示本显示器上的窗口")).on(st::alttab_per_monitor()),
+    ];
+    gear_page("\u{E7F4}", t!("Окна и мониторы", "Windows and monitors", ja: "ウィンドウとモニター", pt: "Janelas e monitores", zh: "窗口与显示器"), t!("Как ведут себя окна", "How windows behave", ja: "ウィンドウの動作", pt: "Como as janelas se comportam", zh: "窗口的行为"), items, |i| {
+        match i {
+            2 => crate::set_stick(!crate::stick()),
+            3 => return tile_windows(), // an action: the menu closes so the windows can be seen
+            5 => {
+                second::set_enabled(!second::enabled());
+                relook(true);
+            }
+            6 => st::set_alttab_per_monitor(!st::alttab_per_monitor()),
+            _ => return style_menu(),
+        }
+        windows_page();
     });
 }
 
@@ -209,7 +276,7 @@ pub(crate) unsafe fn templates_page() {
     use i18n::style::{ALL, PALS, Theme};
     let list = i18n::style::themes();
     let now = Theme::current("");
-    let mut items = vec![back(), fly::MItem::head(t!("Мои шаблоны", "My templates", ja: "マイ テンプレート", pt: "Meus modelos", zh: "我的模板")).sep()];
+    let mut items = vec![back(), fly::MItem::head(t!("Мои виды", "My looks", ja: "マイ外観", pt: "Minhas aparências", zh: "我的外观")).sep()];
     if list.is_empty() {
         items.push(fly::MItem::head(t!("Пока пусто: настройте вид и сохраните", "None yet: set up a look and save it", ja: "まだありません: 外観を設定して保存してください", pt: "Nenhum ainda: monte uma aparência e salve", zh: "暂无：设置好外观后保存")));
     }
@@ -220,11 +287,11 @@ pub(crate) unsafe fn templates_page() {
         items.push(fly::MItem::new(th.name.clone()).hint(style_name(th.style)).swatch(accent).on(same));
     }
     let save = items.len();
-    items.push(fly::MItem::new(t!("Сохранить текущий вид как шаблон", "Save the current look as a template", ja: "現在の外観をテンプレートとして保存", pt: "Salvar a aparência atual como modelo", zh: "将当前外观保存为模板")).sep());
+    items.push(fly::MItem::new(t!("Запомнить то, что сейчас на экране", "Save what is on screen now", ja: "今の外観を保存", pt: "Salvar o que está na tela agora", zh: "保存当前外观")).sep());
     if !list.is_empty() {
         items.push(fly::MItem::new(t!("Удалить шаблон…", "Delete a template…", ja: "テンプレートを削除…", pt: "Excluir um modelo…", zh: "删除模板…")).danger());
     }
-    gear_page("\u{E8F1}", t!("Шаблоны", "Templates", ja: "テンプレート", pt: "Modelos", zh: "模板"), t!("Свои наборы на любое настроение", "Your own looks for any mood", ja: "気分に合わせたオリジナルの外観", pt: "Suas próprias aparências para qualquer humor", zh: "随心保存自己的外观"), items, move |i| {
+    gear_page("\u{E8F1}", t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观"), t!("Свои наборы на любое настроение", "Your own looks for any mood", ja: "気分に合わせたオリジナルの外観", pt: "Suas próprias aparências para qualquer humor", zh: "随心保存自己的外观"), items, move |i| {
         let mut list = list;
         if i == 0 {
             return style_menu();
@@ -263,7 +330,7 @@ pub(crate) unsafe fn delete_page() {
 
 pub(crate) unsafe fn reset_page() {
     let items = vec![fly::MItem::new(t!("Да, сбросить", "Yes, reset", ja: "はい、リセットします", pt: "Sim, restaurar", zh: "是，重置")).danger(), fly::MItem::new(t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"))];
-    gear_page("\u{E777}", t!("Сбросить всё?", "Reset everything?", ja: "すべてをリセットしますか?", pt: "Restaurar tudo?", zh: "全部重置？"), t!("Тема, цвета, панель. Шаблоны останутся", "Theme, colors, bar. Templates stay", ja: "テーマ、色、バー。テンプレートは残ります", pt: "Tema, cores, barra. Os modelos permanecem", zh: "主题、颜色、任务栏。模板保留"), items, |i| {
+    gear_page("\u{E777}", t!("Сбросить всё?", "Reset everything?", ja: "すべてをリセットしますか?", pt: "Restaurar tudo?", zh: "全部重置？"), t!("Тема, цвета, панель. Сохранённые виды останутся", "Theme, colors, bar. Saved looks stay", ja: "テーマ、色、バー。保存した外観は残ります", pt: "Tema, cores, barra. As aparências salvas permanecem", zh: "主题、颜色、任务栏。已保存的外观保留"), items, |i| {
         if i == 0 {
             i18n::style::reset_all();
             relook(true);

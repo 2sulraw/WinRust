@@ -929,7 +929,7 @@ pub fn init(hi: HINSTANCE) {
 pub struct MItem {
     pub icon: HICON,
     pub label: String,
-    pub hint: &'static str,
+    pub hint: std::borrow::Cow<'static, str>,
     pub on: bool,
     pub danger: bool,
     pub sep: bool,
@@ -951,10 +951,10 @@ impl MItem {
         self
     }
     pub fn new(label: impl Into<String>) -> Self {
-        MItem { icon: null_mut(), label: label.into(), hint: "", on: false, danger: false, sep: false, head: false, beta: false, swatch: u32::MAX }
+        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, head: false, beta: false, swatch: u32::MAX }
     }
-    pub fn hint(mut self, h: &'static str) -> Self {
-        self.hint = h;
+    pub fn hint(mut self, h: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        self.hint = h.into();
         self
     }
     pub fn on(mut self, on: bool) -> Self {
@@ -1921,7 +1921,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         text(dc, "BETA", RECT { left: lx, right: rx, ..*rc }, rgb(255, 59, 48), DT_RIGHT);
                     }
                     if !it.hint.is_empty() {
-                        text(dc, it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, pal().bg, 0.25), DT_RIGHT);
+                        text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, pal().bg, 0.25), DT_RIGHT);
                     }
                     SelectObject(dc, f_txt);
                     text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..*rc }, if it.on { pal().accent } else { col }, DT_LEFT);
