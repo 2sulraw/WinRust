@@ -6,6 +6,10 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ## Done
 
+### v0.7.1
+- **Simpler bar settings:** the gear opens one short page that shows the current values; small pages for where the bar is, its size (bar and icons together), the buttons (app buttons centered or on the left, Start with them or alone in the corner) and windows and monitors. Templates are now called Saved looks.
+- **Fixes:** the settings menu no longer crashes the bar when it sits on a side (#271); Hidden items in a folder's right-click menu (#264); Control Panel applets (`mmsys.cpl`, `firewall.cpl`) open from search and Run (#263); Task Manager brings its open window forward instead of opening another (#172); every WinRust program starts in the Windows display language until one is picked (#172); the README benchmark shows multipliers (#258).
+
 ### v0.7.0
 - **Mod language 2:** block syntax without `;` (`hotkey "Win+D" { }`, `every 5.min { }`, `at "09:00" { }`, `on window_opened(w) { }`, `widget "CPU" 2.sec { }`, `search q { }`, `expand ";mail" { }`); permissions in the head comment (`clipboard`, `windows`, `system`, `keyboard`, `net:<host>`) shown in the store's install dialog; window control (list, focus, snap, move, close); CPU / memory / battery, media keys; `fetch` to declared https hosts with `parse_json`; settings the user edits, the mod's own memory, a log; mod widgets on the topbar; mod rows in the search card; text expansions; errors with the line and "did you mean"; `rs-launcher --check`; store buttons for a mod's log and settings, **New mod** from a template. *built, tests (sandbox, permissions, syntax, errors); not run on a live system*
 - **Language switches live:** every running WinRust program follows a language change within a second (lang.txt is re-read like style.txt, and the switch broadcasts the style message), instead of only after a restart. Untranslated texts fixed: the search card's hint, the tray overflow tips, the trial window's title. Starter mods removed from the store. *built, tests; not run on a live system*
