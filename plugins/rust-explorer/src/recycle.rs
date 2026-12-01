@@ -108,6 +108,23 @@ pub fn restore(it: &Item) -> io::Result<PathBuf> {
     Ok(to)
 }
 
+/// A `$R...` file dragged out of the bin: its `$I` neighbour and the name it had.
+pub fn bin_item(data: &Path) -> Option<(PathBuf, std::ffi::OsString)> {
+    let rest = data.file_name()?.to_str()?.strip_prefix("$R")?;
+    let info = data.with_file_name(format!("$I{rest}"));
+    let (.., orig) = parse_info(&fs::read(&info).ok()?)?;
+    Some((info, Path::new(&orig).file_name()?.to_os_string()))
+}
+
+/// Restores a dropped item into `dir` under its old name (#282).
+// shortcut: a rename, so the same drive only; copy then delete if people need other drives
+pub fn restore_into(data: &Path, dir: &Path) -> io::Result<()> {
+    let Some((info, name)) = bin_item(data) else { return Err(io::ErrorKind::InvalidInput.into()) };
+    fs::rename(data, free_name(&dir.join(name), |p| fs::symlink_metadata(p).is_ok()))?;
+    let _ = fs::remove_file(info);
+    Ok(())
+}
+
 /// Deletes an item for good.
 pub fn purge(it: &Item) -> io::Result<()> {
     remove_all(&it.data)?;
@@ -581,6 +598,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if nm.hwndFrom != list { return DefWindowProcW(h, m, wp, lp); }
             match nm.code {
                 NM_CUSTOMDRAW => return draw(lp),
+                LVN_BEGINDRAG => {
+                    let sel = selected();
+                    let mut paths: Vec<PathBuf> = ITEMS.with_borrow(|v| sel.iter().filter_map(|&i| v.get(i).map(|it| it.data.clone())).collect());
+                    // shortcut: one drag takes one drive's bin (the shell needs one parent folder)
+                    if let Some(first) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) { paths.retain(|p| p.parent() == Some(first.as_path())); }
+                    if !paths.is_empty() { let _ = crate::sh::drag(h as _, &paths); reload(h); }
+                }
                 LVN_ITEMCHANGED => { InvalidateRect(h, ptr::null(), 0); } // the buttons follow the selection
                 LVN_COLUMNCLICK => {
                     let c = (*(lp as *const NMLISTVIEW)).iSubItem as usize;
@@ -638,6 +662,18 @@ mod tests {
         assert!(super::parse_info(&v2("")).is_none()); // no path
         assert!(super::parse_info(&v2(r"C:\a")[..30]).is_none()); // cut short
         assert!(super::parse_info(&[3u8; 40]).is_none()); // unknown version
+    }
+
+    #[test]
+    fn drop_from_bin_gets_the_old_name_back() {
+        use std::fs;
+        let d = std::env::temp_dir().join(format!("rx-bin-drop-{}", std::process::id()));
+        fs::create_dir_all(d.join("to")).unwrap();
+        fs::write(d.join("$RAB.txt"), "x").unwrap();
+        fs::write(d.join("$IAB.txt"), v2("C:/old/note.txt")).unwrap();
+        super::restore_into(&d.join("$RAB.txt"), &d.join("to")).unwrap();
+        assert!(d.join("to").join("note.txt").is_file() && !d.join("$IAB.txt").exists());
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

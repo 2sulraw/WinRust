@@ -20,7 +20,7 @@
 #![windows_subsystem = "windows"]
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
@@ -127,6 +127,18 @@ fn work_strips() -> (i32, i32) {
     if unsafe { GetWindowRect(bar, &mut b) } == 0 { return fallback; }
     bar_strips(style::side(), style::style(), style::autohide(), b, sh)
 }
+/// What a side bar covers on the left and right (#295).
+fn desk_sides() -> (i32, i32) {
+    use winrust_common::style::{self, Side};
+    let bar = unsafe { FindWindowW(w("topbar").as_ptr(), ptr::null()) };
+    let mut b: RECT = unsafe { std::mem::zeroed() };
+    if bar.is_null() || style::autohide() || unsafe { GetWindowRect(bar, &mut b) } == 0 { return (0, 0); }
+    match style::side() {
+        Side::Left => (b.right.max(0), 0),
+        Side::Right => (0, (unsafe { GetSystemMetrics(SM_CXSCREEN) } - b.left).max(0)),
+        _ => (0, 0),
+    }
+}
 /// Margins of the desktop's icon list, from the bar's real size: its reserved strip (any height, top or bottom).
 /// The dock style reserves nothing but floats over the bottom edge, so it gets a fixed gap while topbar runs.
 fn desk_top() -> i32 { work_strips().0 + ui::sc(8) }
@@ -192,6 +204,22 @@ static SORT_ASC: AtomicBool = AtomicBool::new(true);
 static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false); // Ctrl+H
 static NAV: AtomicBool = AtomicBool::new(false); // loading from the back / forward trail: do not record it again
 const WM_NAV: u32 = WM_APP + 3; // wp: 1 back, 2 forward, 3 properties, 4 up (sent from the message loop for Alt+key)
+const WM_DESKCHANGED: u32 = WM_APP + 9; // something appeared or vanished on the desktop
+/// The desktop follows its folders without F5 (#286).
+fn watch_desktop(hw: isize) {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    for dir in sh::desktop_dirs() {
+        std::thread::spawn(move || unsafe {
+            let c = FindFirstChangeNotificationW(w(&dir.to_string_lossy()).as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+            if c == INVALID_HANDLE_VALUE { return; }
+            while WaitForSingleObject(c, INFINITE) == 0 {
+                PostMessageW(hw as HWND, WM_DESKCHANGED, 0, 0);
+                if FindNextChangeNotification(c) == 0 { break; }
+            }
+        });
+    }
+}
 const WM_DIRSIZE: u32 = WM_APP + 7; // folder-size worker -> UI: wp = Box<(era, folder name, bytes)> (#147)
 const WM_SELECT: u32 = WM_APP + 8; // wp = Box<String>: the row to select once the window is up (started with /select)
 const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<String>> (the error, if any)
@@ -835,6 +863,7 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
 fn load(h: HWND, dir: PathBuf) {
     let Some(rows) = rows_of(&dir) else { return };
     if !desk() { unsafe { SetWindowTextW(h, w(&dir.to_string_lossy()).as_ptr()) }; }
+    let same = ST.with_borrow(|st| st.dir == dir); // a reload keeps the scroll (#281)
     let (list, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { *t = dir.clone(); }
         st.dir = dir.clone(); st.rows = rows;
@@ -847,8 +876,15 @@ fn load(h: HWND, dir: PathBuf) {
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
     reset_thumbs();
-    put(list, LVM_DELETEALLITEMS, 0, 0);
-    if desk() { desk::fill(list, n); } else { put(list, LVM_SETITEMCOUNT, n, 0); }
+    if same && !desk() {
+        let mut none: LVITEMW = unsafe { std::mem::zeroed() };
+        none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize); // rows moved: selection would hit others
+        put(list, LVM_SETITEMCOUNT, n, 2); // LVSICF_NOSCROLL
+    } else {
+        put(list, LVM_DELETEALLITEMS, 0, 0);
+        if desk() { desk::fill(list, n); } else { put(list, LVM_SETITEMCOUNT, n, 0); }
+    }
     folder_sizes(h, dir, ST.with_borrow(|st| st.rows.iter().filter(|r| r.dir && !r.hdr).map(|r| r.name.clone()).collect()));
 }
 
@@ -1632,6 +1668,12 @@ mod sh {
                 unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
                 return Ok(());
             }
+            if paths.iter().all(|p| super::recycle::bin_item(p).is_some()) {
+                unsafe { *e = DROPEFFECT_NONE }; // done here: the source must not delete anything
+                let failed = paths.iter().filter(|p| super::recycle::restore_into(p, &to).is_err()).count();
+                unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
+                return if failed == 0 { Ok(()) } else { Err(E_FAIL.into()) };
+            }
             let copy = copies(k, paths.first(), &to);
             let paths = to_do(paths, &to, copy);
             if paths.is_empty() {
@@ -1710,7 +1752,7 @@ mod desk {
     /// the left or a bar on top does not shift the saved icons.
     fn origin() -> (i32, i32) {
         let (vx, vy, ..) = virt();
-        (-vx, -vy + desk_top())
+        (-vx + desk_sides().0, -vy + desk_top())
     }
 
     fn pos(list: HWND, i: usize) -> (i32, i32) {
@@ -1756,7 +1798,8 @@ mod desk {
             let o = origin();
             let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
             // the primary monitor first, without the bar's strips; of the others their work area (topbar has a bar there too)
-            let mut areas = vec![(0, 0, sw, sh - desk_top() - desk_bottom())];
+            let (l, r) = desk_sides();
+            let mut areas = vec![(0, 0, sw - l - r, sh - desk_top() - desk_bottom())];
             areas.extend(super::wall::monitors(vx, vy).iter().filter(|m| (m.left, m.top) != (-vx, -vy)).map(|m| {
                 let w = work_area(*m, (vx, vy));
                 (w.left - o.0, w.top - o.1, w.right - o.0, w.bottom - o.1)
@@ -1816,18 +1859,33 @@ mod desk {
                 None => later.push(i),
             }
         }
+        // a screen not settled yet (boot) must not overwrite the saved layout (#288)
+        let only_new = !later.is_empty() && later.iter().all(|&i| !old.contains_key(&names[i]));
         for i in later {
             let c = g.free(&taken, None);
             taken.insert(c);
             set_pos(list, i, g.at(c));
         }
-        save(list);
+        if only_new { save(list); }
     }
 
     // ---------- moving icons ----------
 
     /// Our own drag of desktop icons starts (`from` in list coordinates).
     pub fn drag_start(from: (i32, i32)) { DRAG_FROM.set(Some(from)); DROP_AT.set(None); }
+    /// Moves icons that OLE cannot drag: waits for the button, then places them.
+    pub fn drag_icon(h: HWND, list: HWND) {
+        unsafe {
+            SetCapture(h as _);
+            let mut m: MSG = std::mem::zeroed();
+            while GetCapture() == h as _ && GetMessageW(&mut m, 0 as _, 0, 0) > 0 {
+                if m.message == WM_LBUTTONUP { break; }
+                DispatchMessageW(&m);
+            }
+            ReleaseCapture();
+        }
+        drag_end(h, list);
+    }
     pub fn dragging() -> bool { DRAG_FROM.get().is_some() }
     /// Called by the drop target: the drag ended on the desktop itself at screen point `at`.
     pub fn dropped_here(at: (i32, i32)) { DROP_AT.set(Some(at)); }
@@ -1860,7 +1918,7 @@ mod desk {
         let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
         if tgt >= 0 && !sel.contains(&(tgt as usize)) {
             let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir || r.name == BIN).map(|r| st.dir.join(&r.name)));
-            if let Some(t) = target {
+            if let Some(t) = target.filter(|_| !paths.is_empty()) {
                 let op = if is_bin(&t) { sh::Op::Delete } else { sh::Op::Move }; // onto the Recycle Bin icon: into the bin
                 let _ = sh::fileop(h as _, op, &paths, &t);
                 let _ = dir;
@@ -2059,6 +2117,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     // grey (not ClearType) smoothing: on a live wallpaper the labels sit on a colour key, where ClearType leaves coloured fringes
                     // like explorer's desktop: wallpaper apps look for a SHELLDLL_DefView under Progman
                     CreateWindowExW(0, w("SHELLDLL_DefView").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
+                    watch_desktop(h as isize);
                     SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
                 } else {
                     let himl = ImageList_Create(THUMB, THUMB, ILC_COLOR32, 64, 64);
@@ -2260,6 +2319,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     NM_RCLICK if nm.hwndFrom == list => {
                         let (_, dir, paths) = selected();
                         if !paths.is_empty() { item_menu(h, &dir, &paths); } else { bg_menu(h); }
+                        return 1; // else WM_CONTEXTMENU opens a second menu (#262)
                     }
                     LVN_COLUMNCLICK => {
                         let c = (*(lp as *const NMLISTVIEW)).iSubItem as usize;
@@ -2280,6 +2340,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         let (_, _, paths) = selected();
                         let paths = match real_paths(&paths) { Ok(p) => p, Err(e) => { warn(h, &e); return 0; } }; // out of a zip: real files first
                         drag_log(&format!("BEGINDRAG desk={} selected={}", desk(), paths.len()));
+                        if desk() && paths.is_empty() { // only the Recycle Bin: no file for OLE (#261)
+                            let p = (*(lp as *const NMLISTVIEW)).ptAction;
+                            desk::drag_start((p.x, p.y));
+                            desk::drag_icon(h, list);
+                        }
                         if !paths.is_empty() {
                             if desk() { let p = (*(lp as *const NMLISTVIEW)).ptAction; desk::drag_start((p.x, p.y)); }
                             let r = sh::drag(h, &paths);
@@ -2304,6 +2369,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             0x71 if !in_zip() => {
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                                 if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
+                                return 0; // a reload would close the box
                             }
                             0x46 if ctrl => { search_focus(); return 0; } // Ctrl+F: address bar in search mode
                             0x73 | 0x4C if vk == 0x73 || ctrl => { // F4 / Ctrl+L: address bar
@@ -2423,6 +2489,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // a click on the desktop itself, not on the icon list (which has its own NM_RCLICK menu): icons hidden, or
             // a secondary monitor, where the list does not reach (#125)
             WM_CONTEXTMENU if desk() && (icons_hidden() || wp as HWND == h) => { bg_menu(h); 0 }
+            WM_DESKCHANGED => { SetTimer(h, 8, 300, None); 0 } // debounce
+            // waits out a drag or an open name box
+            WM_TIMER if desk() && wp == 8 => {
+                if !desk::dragging() && put(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) == 0 {
+                    KillTimer(h, 8);
+                    reload(h);
+                }
+                0
+            }
             desk::SPAWN_WORKERW if desk() => { desk::spawn_workerw(h); 0 }
             WM_TIMER if desk() && wp == 7 => {
                 follow_wallpaper(h);
@@ -2483,7 +2558,7 @@ fn main() {
         ui::gdiplus_start();
         ui::dark_mode();
         InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
-        if bin { return recycle::run(); }
+        if bin { sh::init(); return recycle::run(); } // OLE: for dragging out
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RustExplorer");
         let desktop = env::args().nth(1).as_deref() == Some("--desktop");

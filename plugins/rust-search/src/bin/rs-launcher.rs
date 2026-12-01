@@ -868,6 +868,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 VK_NEXT => move_sel(MAX_ROWS as isize),
                 VK_PRIOR => move_sel(-(MAX_ROWS as isize)),
                 VK_BACK => backspace(h, ctrl),
+                // shortcut: no selection, so copy/cut take the whole field (#289)
+                0x43 if ctrl => set_clip(&st(|s| String::from_utf16_lossy(&s.text))),
+                0x58 if ctrl => {
+                    set_clip(&st(|s| String::from_utf16_lossy(&std::mem::take(&mut s.text))));
+                    text_changed(h);
+                }
+                0x56 if ctrl => get_clip().lines().next().unwrap_or("").encode_utf16().for_each(|c| on_char(h, c)),
                 VK_TAB if st(|s| s.run) => {
                     // completes the input with the selected row (a folder row ends in \, so its entries show next)
                     if let Some(r) = st(|s| s.results.get(s.sel).cloned()) {
