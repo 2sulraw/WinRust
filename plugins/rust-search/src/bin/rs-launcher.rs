@@ -131,6 +131,7 @@ struct St {
     y: i32,
     last: Option<Instant>,
     caret: bool,
+    all: bool, // Ctrl+A: the whole field is selected
     mouse: (i32, i32),
     icons: HashMap<String, isize>,
     rename: Option<String>, // full path being renamed in the input box
@@ -243,6 +244,7 @@ unsafe fn show(h: HWND, run: bool) {
     };
     st(|s| {
         s.text.clear();
+        s.all = false;
         s.run = run;
         // Run mode opens on the recent history; search starts empty
         (s.results, s.run_src) = if run { run::suggest("", &run::history(), &[]).into_iter().unzip() } else { (vec![], vec![]) };
@@ -672,6 +674,9 @@ fn row_at(y: i32) -> Option<usize> {
 unsafe fn on_char(h: HWND, c: u16) {
     if c >= 0x20 && c != 0x7f && st(|s| s.menu.is_none() && s.purge.is_none()) {
         st(|s| {
+            if std::mem::take(&mut s.all) {
+                s.text.clear(); // typing replaces the selection
+            }
             if s.text.len() < 200 {
                 s.text.push(c);
             }
@@ -689,7 +694,11 @@ unsafe fn backspace(h: HWND, word: bool) {
                 }
             }
         };
-        drop_one(&mut s.text);
+        if std::mem::take(&mut s.all) {
+            s.text.clear();
+        } else {
+            drop_one(&mut s.text);
+        }
         if word {
             while s.text.last().is_some_and(|c| *c != 0x20) {
                 drop_one(&mut s.text);
@@ -701,6 +710,7 @@ unsafe fn backspace(h: HWND, word: bool) {
 }
 
 unsafe fn text_changed(h: HWND) {
+    st(|s| s.all = false);
     QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // any answer still in flight is for older text
     if st(|s| s.rename.is_some()) {
         // editing a file name: the results must stay put
@@ -868,7 +878,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 VK_NEXT => move_sel(MAX_ROWS as isize),
                 VK_PRIOR => move_sel(-(MAX_ROWS as isize)),
                 VK_BACK => backspace(h, ctrl),
-                // shortcut: no selection, so copy/cut take the whole field (#289)
+                // shortcut: no partial selection: copy/cut take the whole field (#289)
+                0x41 if ctrl => {
+                    st(|s| s.all = !s.text.is_empty());
+                    InvalidateRect(h, null(), 0);
+                }
+                VK_DELETE if st(|s| s.all) => backspace(h, false),
                 0x43 if ctrl => set_clip(&st(|s| String::from_utf16_lossy(&s.text))),
                 0x58 if ctrl => {
                     set_clip(&st(|s| String::from_utf16_lossy(&std::mem::take(&mut s.text))));
@@ -1143,6 +1158,7 @@ unsafe fn begin_rename(h: HWND, p: &str) {
         let name = p.rsplit('\\').next().unwrap_or(p);
         s.saved = std::mem::replace(&mut s.text, name.encode_utf16().collect());
         s.rename = Some(p.to_string());
+        s.all = false;
         s.caret = true;
     });
     InvalidateRect(h, null(), 0);
@@ -1156,6 +1172,7 @@ unsafe fn end_rename(h: HWND, renamed_to: Option<String>) {
             }
         }
         s.text = std::mem::take(&mut s.saved);
+        s.all = false;
     });
     InvalidateRect(h, null(), 0);
 }
@@ -1460,6 +1477,7 @@ struct View {
     total: usize,
     sel_f: f32,
     caret: bool,
+    all: bool,
     renaming: bool,
     menu: Option<(i32, i32, usize)>, // left, top, hot item
     menu_pinned: bool, // the menu's file is already in Start: item 3 reads "Remove from Start"
@@ -1700,6 +1718,7 @@ unsafe fn paint(h: HWND) {
         total: s.results.len(),
         sel_f: s.sel_f,
         caret: s.caret,
+        all: s.all,
         renaming: s.rename.is_some(),
         menu: s.menu.as_ref().map(|m| {
             let (l, t, ..) = menu_rect(s, m);
@@ -1793,6 +1812,9 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         let overflow = (size.cx - (area.right - area.left - p(4))).max(0); // keep the end (caret) in view
         let saved = SaveDC(dc);
         IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+        if v.all {
+            fill(dc, area.left - overflow, mid - p(13), area.left - overflow + size.cx, mid + p(13), c_border());
+        }
         text(dc, v.fonts[F_INPUT], c_text(), RECT { left: area.left - overflow, ..area }, &shown, DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
         if v.caret {
             fill(dc, area.left - overflow + size.cx + p(2), mid - p(13), area.left - overflow + size.cx + p(4), mid + p(13), c_accent());
