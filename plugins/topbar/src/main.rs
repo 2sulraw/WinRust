@@ -1974,6 +1974,12 @@ unsafe fn fs_settled(now_fs: bool) -> bool {
     if !FULLSCREEN.load(Relaxed) {
         return false;
     }
+    // the same window back with a frame (video left fullscreen) or gone: no game switching, no wait (#269)
+    let w = FS_WND.get() as HWND;
+    if !w.is_null() && (IsWindow(w) == 0 || (GetForegroundWindow() == w && IsIconic(w) == 0 && GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION)) {
+        FS_OFF.set(0);
+        return false;
+    }
     let now = now_ms();
     if FS_OFF.get() == 0 {
         FS_OFF.set(now);
@@ -2064,6 +2070,43 @@ unsafe fn dock_covered() -> bool {
     let (x, w) = bar_x_w();
     let top = GetSystemMetrics(SM_CYSCREEN) - bar_h() - dock_gap();
     r.bottom > top && r.right > x && r.left < x + w
+}
+
+/// A bar that should be on screen but is hidden or off its edge (a late display change at boot) is put back (#287).
+unsafe fn keep_in_place(hwnd: HWND) {
+    if FULLSCREEN.load(Relaxed) || i18n::style::autohide() {
+        return;
+    }
+    if BAR_P.get() < 1.0 {
+        bar_anim(hwnd);
+        return;
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(hwnd, &mut r);
+    let wrong_height = vert() && r.bottom - r.top != GetSystemMetrics(SM_CYSCREEN);
+    if IsWindowVisible(hwnd) == 0 || (r.left, r.top) != bar_pos() || wrong_height {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        place(hwnd);
+    }
+}
+
+thread_local! { static DRAG_OVER: Cell<i32> = const { Cell::new(NONE) }; }
+
+/// Something dragged from another window and held over an app button brings that app forward (#265).
+// shortcut: polled by the 1 s tick, so 1-2 s; an OLE drop target if that feels slow
+unsafe fn drag_hover(hwnd: HWND) {
+    let mut p = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut p);
+    // our own presses are in BUTTON_DRAG: not a drag from outside
+    let held = GetAsyncKeyState(VK_LBUTTON as i32) < 0 && BUTTON_DRAG.with_borrow(|d| d.is_none()) && WindowFromPoint(p) == hwnd;
+    let mut h = NONE;
+    if held {
+        ScreenToClient(hwnd, &mut p);
+        h = hit(hwnd, p.x, p.y);
+    }
+    if DRAG_OVER.replace(h) != h || button_key(h).is_none() { return; }
+    let w = BTNS.with_borrow(|b| b.get(h as usize).and_then(|b| b.wins.first().copied()));
+    if let Some(w) = w.filter(|&w| GetForegroundWindow() != w) { bring(w); }
 }
 
 /// SetForegroundWindow that also works when the request comes from a keyboard hook (we have not "received input" then).
@@ -3032,6 +3075,7 @@ unsafe fn open_launcher() -> bool {
     if h.is_null() {
         return false;
     }
+    AllowSetForegroundWindow(u32::MAX); // else no focus, so no click-outside close (#292)
     PostMessageW(h, WM_HOTKEY, 1, (MOD_ALT | MOD_NOREPEAT) as isize | ((VK_SPACE as isize) << 16));
     true
 }
@@ -3246,9 +3290,12 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
     match h {
         SEARCH if left => {
             // our search (rs-launcher listens for Alt+Space); without it the Start panel's own search
-            if std::env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join(r"rs-search\rs-launcher.exe").is_file()) {
+            let exe = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"rs-search\rs-launcher.exe")).filter(|p| p.is_file());
+            if let Some(exe) = exe {
                 if !open_launcher() {
-                    keys(&[VK_MENU, VK_SPACE]);
+                    // killed: restart it; faked Alt+Space opens the window menu (#291)
+                    let _ = i18n::launch::program(&exe.to_string_lossy());
+                    fly::toggle(fly::Kind::Start);
                 }
             } else {
                 fly::toggle(fly::Kind::Start);
@@ -3502,6 +3549,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
+            drag_hover(hwnd);
+            keep_in_place(hwnd);
             repaint_if_changed(hwnd, true);
         }
         WM_MOUSEMOVE => {
