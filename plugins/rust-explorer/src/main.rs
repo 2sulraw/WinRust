@@ -390,7 +390,8 @@ fn rename_new(name: Option<String>) {
 /// same drive (a rename), shell items, and folders that need elevation go through the shell.
 fn paste(h: HWND, dir: &PathBuf) {
     if zipx::split_zip(dir).is_some() { return; } // an archive is read-only here
-    let Some((paths, cut)) = sh::clip_get() else { return };
+    // shortcut: "cut" on a phone pastes as a copy, the originals stay
+    let Some((paths, cut)) = sh::clip_get() else { let _ = sh::paste_items(h, dir); return };
     let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
     if fast && !jobs::busy() {
         jobs::copy(h as isize, paths, dir.clone(), cut);
@@ -557,7 +558,7 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
     // the shell menu has no Rename here (it needs the shell's own folder view to answer it): the same edit box as F2
     if paths.len() == 1 { extra.push((MENU_RENAME, t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"))); }
     if let [p] = paths { if p.is_dir() { extra.push((MENU_PIN, if ui::pins().contains(p) { t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定") } else { t!("Закрепить в быстром доступе", "Pin to Quick access", ja: "クイック アクセスにピン留め", pt: "Fixar no Acesso rápido", zh: "固定到快速访问") })); } }
-    let picked = sh::show(h, paths, if jobs::busy() { &[] } else { &extra }).ok().flatten();
+    let picked = sh::show(h, paths, if jobs::busy() || paths.iter().any(sh::is_portable) { &[] } else { &extra }).ok().flatten();
     match picked {
         Some(MENU_CMD) => open_cmd(match paths { [p] if p.is_dir() => p.as_path(), _ => dir }),
         Some(MENU_TERM) => open_term(match paths { [p] if p.is_dir() => p.as_path(), _ => dir }),
@@ -711,7 +712,7 @@ unsafe fn bg_menu(h: HWND) {
     let id = menu::track(h, m);
     let dir = cur_dir();
     match id {
-        7 => set_icons_hidden(!icons_hidden()),
+        7 => return set_icons_hidden(!icons_hidden()), // the list is still filled: no reload (#267)
         16 => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // the reload below lists them
         17 => open_cmd(&dir),
         20..=23 => SORT_COL.store(id as usize - 20, Relaxed), // the reload below sorts again
@@ -1339,13 +1340,31 @@ mod sh {
 
     fn wide(p: &PathBuf) -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() }
 
+    /// The shell item of a path: a file, or something on a phone (listed before).
+    fn item(p: &PathBuf) -> Result<IShellItem> {
+        match ITEMS.with_borrow(|m| m.get(p).cloned()) {
+            Some(it) => Ok(it),
+            None => unsafe { SHCreateItemFromParsingName(PCWSTR(wide(p).as_ptr()), None) },
+        }
+    }
+
+    /// Pastes what is on the clipboard but has no path: files copied from a phone (#160).
+    pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Result<()> {
+        unsafe {
+            let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            fo.SetOwnerWindow(HWND(h))?;
+            fo.SetOperationFlags(FOF_RENAMEONCOLLISION)?;
+            fo.CopyItems(&OleGetClipboard()?, &item(to)?)?;
+            fo.PerformOperations()
+        }
+    }
+
     /// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
     pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<()> {
         unsafe {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
             fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_RENAMEONCOLLISION })?;
-            let item = |p: &PathBuf| SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(p).as_ptr()), None);
             let dest = if matches!(op, Op::Delete) { None } else { Some(item(to)?) };
             for p in from {
                 let it = item(p)?;
@@ -1452,9 +1471,7 @@ mod sh {
         unsafe {
             let mut abs = Pidls(vec![]);
             for p in paths {
-                let mut pidl = std::ptr::null_mut();
-                SHParseDisplayName(PCWSTR(wide(p).as_ptr()), None, &mut pidl, 0, None)?;
-                abs.0.push(pidl);
+                abs.0.push(SHGetIDListFromObject(&item(p)?)?);
             }
             let parent: IShellFolder = SHBindToParent(abs.0[0], None)?;
             let kids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|&p| ILFindLastID(p) as *const _).collect();

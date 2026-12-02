@@ -1023,13 +1023,19 @@ pub fn menu_keys(keys: &'static [&'static str]) {
 /// (top, bottom) of each menu item in logical px, and the panel height.
 fn menu_rows() -> (Vec<(i32, i32)>, i32) {
     let mut y = if MHEAD.with_borrow(|h| h.is_some()) { MHEAD_H + 9 } else { 6 };
+    // a long menu on a small or scaled screen gets lower rows instead of running off it
+    let row = MITEMS.with_borrow(|m| {
+        let (heads, seps) = (m.iter().filter(|i| i.head).count() as i32, m.iter().filter(|i| i.sep).count() as i32);
+        let room = (unsafe { GetSystemMetrics(SM_CYSCREEN) } - bar_h() - sc(24)) * 100 / sc(100).max(1);
+        ((room - y - 6 - 28 * heads - 9 * seps) / (m.len() as i32 - heads).max(1)).clamp(22, MROW)
+    });
     let rows = MITEMS.with_borrow(|m| {
         m.iter()
             .map(|it| {
                 if it.sep {
                     y += 9;
                 }
-                let h = if it.head { 28 } else { MROW };
+                let h = if it.head { 28 } else { row };
                 y += h;
                 (y - h, y)
             })

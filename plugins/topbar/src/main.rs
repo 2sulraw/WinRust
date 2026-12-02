@@ -164,6 +164,7 @@ static WIN_ALONE: AtomicBool = AtomicBool::new(false);
 static BAR: AtomicIsize = AtomicIsize::new(0); // the bar window, for the hook thread
 const WIN_NUM: u32 = WM_APP + 15; // posted by the keyboard hook: Win+1..9 (wp 0..8) = the n-th button of the bar
 const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our power-user menu (start_menu)
+const TOAST: u32 = WM_APP + 20; // posted by notif::poll: new notifications wait in notif::FRESH
 const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space with no explorer (wp 1 = Shift held: previous layout)
 const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+T
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
@@ -211,8 +212,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay }
-pub(crate) const OPTS: [(Opt, &str); 7] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts }
+pub(crate) const OPTS: [(Opt, &str); 10] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -220,10 +221,13 @@ pub(crate) const OPTS: [(Opt, &str); 7] = [
     (Opt::Keyboard, "topbar-keyboard.txt"),
     (Opt::BigAltTab, "topbar-big-alttab.txt"),
     (Opt::HideDelay, "topbar-hide-delay.txt"),
+    (Opt::SearchPill, "topbar-search-pill.txt"),
+    (Opt::FontPct, "topbar-font-percent.txt"),
+    (Opt::NoToasts, "topbar-no-toasts.txt"),
 ];
-static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 7]> = std::sync::OnceLock::new();
+static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 10]> = std::sync::OnceLock::new();
 
-fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 7] {
+fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 10] {
     OPT_VALS.get_or_init(|| OPTS.map(|(_, f)| std::fs::read_to_string(appdata_file(f)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).into()))
 }
 
@@ -1627,6 +1631,9 @@ fn refresh_status() {
             // The empty-tray check below misses this when some icons already reached the bar.
             announce();
         }
+        if !up && n % 4 == 1 && opt(Opt::NoToasts) == 0 {
+            notif::poll(); // Explorer shows the pop-ups itself when it is there (#223)
+        }
         if TAPPS.with_borrow(|t| t.is_empty()) && n % 4 == 2 {
             announce(); // no icons yet (apps started before us, or explorer restarted): ask them to register again
         }
@@ -1743,6 +1750,10 @@ unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl 
 
 /// The buttons that share the row with Start and the apps, without the hidden ones (#277).
 fn lead_keys() -> &'static [i32] {
+    if opt(Opt::SearchPill) != 0 && opt(Opt::NoSearch) == 0 && !vert() {
+        // the wide search field takes four slots (#228)
+        return if opt(Opt::NoTaskView) == 0 { &[SEARCH, SEARCH, SEARCH, SEARCH, TASKVIEW] } else { &[SEARCH; 4] };
+    }
     match (opt(Opt::NoSearch) == 0, opt(Opt::NoTaskView) == 0) {
         (true, true) => &[SEARCH, TASKVIEW],
         (true, false) => &[SEARCH],
@@ -1774,6 +1785,16 @@ unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl F
     ];
     for (k, at, len, glyph) in all {
         let Some(at) = at else { continue };
+        let slots = lead_keys().iter().filter(|&&x| x == k).count() as i32;
+        if slots > 1 {
+            let rc = cell(at, slots * (l.bw + l.gap) - l.gap);
+            glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.7), pal().hover, sc(16));
+            text(dc, glyph, RECT { right: rc.left + sc(36), ..rc }, pal().dim, DT_CENTER);
+            SelectObject(dc, bar_fonts()[0]);
+            text(dc, t!("Поиск", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索"), RECT { left: rc.left + sc(38), right: rc.right - sc(8), ..rc }, pal().dim, DT_LEFT);
+            SelectObject(dc, f_glyph);
+            continue;
+        }
         let rc = cell(at, len);
         glow(dc, k, hot == k, rc, pal().bg, pal().hover, sc(8));
         text(dc, glyph, rc, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
@@ -2089,13 +2110,18 @@ unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     }
     let mut cls = [0u16; 64];
     let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
-    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer") {
+    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip") {
         return None; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
     let mut r: RECT = zeroed();
     GetWindowRect(fg, &mut r);
     let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
     let fs = covers_monitor(r, m, caption, IsZoomed(fg) != 0);
+    // the snipping overlay covers the screen for a moment: the bar sliding away under it flickered (#224)
+    let exe = if fs { exe_of(fg).to_lowercase() } else { String::new() };
+    if exe.ends_with("\\snippingtool.exe") || exe.ends_with("\\screenclippinghost.exe") {
+        return None;
+    }
     if fs {
         FS_WND.set(fg as isize);
     }
@@ -2622,7 +2648,8 @@ fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> u64 {
 /// The bar's four fonts, made again only when the scale, icon size or style's faces change.
 unsafe fn bar_fonts() -> [HFONT; 4] {
     let icon_size = i18n::style::icon_size();
-    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size);
+    let pct = match opt(Opt::FontPct) { 0 => 100, p => p as i32 }; // text only (#240)
+    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64;
     let (fonts, k) = FONTS.get();
     if k == key {
         return fonts;
@@ -2633,7 +2660,7 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
-    let fonts = [font(&face, 13, 400), font(&face, 12, 400), font(&gface, icon_px, 400), font(&face, 13, 600)];
+    let fonts = [font(&face, 13 * pct / 100, 400), font(&face, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&face, 13 * pct / 100, 600)];
     FONTS.set((fonts, key));
     fonts
 }
@@ -2923,6 +2950,7 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
         Left,
         Right,
         Start,
+        Monitor,
         Close,
         Kill,
     }
@@ -2969,6 +2997,9 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
         items.push((fly::MItem::new(if s { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单") }), A::Start));
     }
     if !wins.is_empty() {
+        if GetSystemMetrics(SM_CMONITORS) > 1 {
+            items.push((fly::MItem::new(t!("На следующий монитор", "Move to the next monitor", ja: "次のモニターへ移動", pt: "Mover para o próximo monitor", zh: "移到下一个显示器")), A::Monitor));
+        }
         items.push((fly::MItem::new(if wins.len() > 1 { t!("Закрыть все окна", "Close all windows", ja: "すべてのウィンドウを閉じる", pt: "Fechar todas as janelas", zh: "关闭所有窗口") } else { t!("Закрыть окно", "Close window", ja: "ウィンドウを閉じる", pt: "Fechar janela", zh: "关闭窗口") }).hint("Alt+F4").sep(), A::Close));
         items.push((fly::MItem::new(t!("Завершить процесс", "End process", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程")).danger(), A::Kill));
     }
@@ -3006,6 +3037,7 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
                 }
             }
             Some(A::Start) => fly::start_toggle(&launch),
+            Some(A::Monitor) => wins.iter().for_each(|&w| next_monitor(w)),
             Some(A::Close) => wins.iter().for_each(|&w| close_window(w)),
             Some(A::Kill) => {
                 let mut pids: Vec<u32> = wins
@@ -3032,6 +3064,41 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
         }
         InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
     });
+}
+
+/// Where a window goes on monitor `to`: the same place as on `from`, pulled in if it would hang over the edge.
+fn same_spot(r: RECT, from: [i32; 4], to: [i32; 4]) -> (i32, i32) {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let at = |off: i32, len: i32, lo: i32, hi: i32| (lo + off).min(hi - len).max(lo);
+    (at(r.left - from[0], w, to[0], to[2]), at(r.top - from[1], h, to[1], to[3]))
+}
+
+/// Moves a window to the next monitor, left to right and round again (#314); a maximized one stays maximized.
+unsafe fn next_monitor(w: HWND) {
+    let mut mons = second::others();
+    mons.push([0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)]);
+    mons.sort_unstable();
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi);
+    let i = mons.iter().position(|m| (m[0], m[1]) == (mi.rcMonitor.left, mi.rcMonitor.top)).unwrap_or(0);
+    let (from, to) = (mons[i], mons[(i + 1) % mons.len()]);
+    let (zoomed, iconic) = (IsZoomed(w) != 0, IsIconic(w) != 0);
+    if zoomed || iconic {
+        ShowWindow(w, SW_RESTORE);
+    }
+    let zoomed = zoomed || IsZoomed(w) != 0; // minimized while maximized
+    if iconic && zoomed {
+        ShowWindow(w, SW_RESTORE);
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(w, &mut r);
+    let (x, y) = same_spot(r, from, to);
+    SetWindowPos(w, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if zoomed {
+        ShowWindow(w, SW_MAXIMIZE);
+    }
+    bring(w);
 }
 
 fn pin_dir() -> PathBuf {
@@ -3641,6 +3708,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         TILE_WINDOWS => tile_windows(),
         ALT_UP if wp == 2 => alt_close(),
         ALT_UP => alt_done(wp == 1),
+        TOAST => {
+            let text = notif::FRESH.lock().unwrap().drain(..).map(|n| format!("{}\n{}", n.app, n.text)).collect::<Vec<_>>().join("\n\n");
+            if !text.is_empty() && !fly::any_open() {
+                show_tip(text, tip_cx(&bar_layout(hwnd), CLOCK));
+                SetTimer(hwnd, 6, 6000, None);
+            }
+        }
         SNIP if wp == 1 => screenshot_notice(hwnd),
         SNIP if wp == 2 => clip_notice(hwnd),
         SNIP => clip::start(),
@@ -4029,6 +4103,15 @@ mod tests {
         assert!(!covers_monitor(m, m, true, true)); // a maximized window is never a game
         assert!(!covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, true, false)); // same, IsZoomed false (#237)
         assert!(!covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1032 }, m, false, false)); // leaves the bar's strip
+    }
+
+    #[test]
+    fn a_window_keeps_its_place_on_the_next_monitor() {
+        let r = |l, t, rr, b| super::RECT { left: l, top: t, right: rr, bottom: b };
+        let (a, b) = ([0, 0, 1920, 1080], [1920, 0, 3200, 1024]);
+        assert_eq!(super::same_spot(r(100, 50, 900, 650), a, b), (2020, 50));
+        assert_eq!(super::same_spot(r(1200, 600, 1900, 1070), a, b), (2500, 554)); // pulled in
+        assert_eq!(super::same_spot(r(0, 0, 1920, 1080), a, b), (1920, 0)); // bigger than the monitor: its corner
     }
 
     #[test]

@@ -150,15 +150,24 @@ pub(crate) unsafe fn side_page() {
 pub(crate) unsafe fn size_page() {
     use i18n::style as st;
     const ICONS: [u8; 6] = [50, 60, 70, 80, 90, 100];
+    const TEXT: [u32; 4] = [85, 100, 110, 125];
     let mut items = vec![back(), fly::MItem::head(t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏")).sep()];
     items.extend((0..3u8).map(|n| fly::MItem::new(size_name(n)).on(st::bar_size() == n)));
     items.push(fly::MItem::head(t!("Значки", "Icons", ja: "アイコン", pt: "Ícones", zh: "图标")));
     items.extend(ICONS.iter().map(|&v| fly::MItem::new(format!("{v} %")).on(st::icon_size() == v)));
+    items.push(fly::MItem::head(t!("Текст", "Text", ja: "文字", pt: "Texto", zh: "文字")));
+    let now = match crate::opt(Opt::FontPct) { 0 => 100, p => p };
+    items.extend(TEXT.iter().map(|&v| fly::MItem::new(format!("{v} %")).on(now == v)));
     gear_page("\u{E740}", t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), t!("Толщина панели и размер значков", "How thick the bar is and how big its icons are", ja: "バーの太さとアイコンの大きさ", pt: "Espessura da barra e tamanho dos ícones", zh: "任务栏粗细与图标大小"), items, |i| {
         match i {
             2..=4 => {
                 st::set_bar_size((i - 2) as u8);
                 relook(true);
+            }
+            _ if i > 6 + ICONS.len() => {
+                let Some(&v) = TEXT.get(i - 7 - ICONS.len()) else { return style_menu() };
+                crate::set_opt(Opt::FontPct, if v == 100 { 0 } else { v });
+                relook(false);
             }
             _ => {
                 let Some(&v) = i.checked_sub(6).and_then(|k| ICONS.get(k)) else { return style_menu() };
@@ -194,6 +203,7 @@ pub(crate) unsafe fn buttons_page() {
         fly::MItem::new(t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", zh: "任务视图")).on(crate::opt(Opt::NoTaskView) == 0),
         // the settings stay one right click on the bar away
         fly::MItem::new(t!("Шестерёнка", "Settings gear", ja: "設定の歯車", pt: "Engrenagem", zh: "设置齿轮")).hint(t!("есть по ПКМ", "also on right-click", ja: "右クリックでも可", pt: "também no botão direito", zh: "右键也可打开")).on(crate::opt(Opt::NoGear) == 0),
+        fly::MItem::new(t!("Широкое поле поиска", "Wide search field", ja: "幅の広い検索ボックス", pt: "Campo de pesquisa largo", zh: "宽搜索框")).on(crate::opt(Opt::SearchPill) != 0),
     ];
     gear_page("\u{E8A9}", t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮"), t!("Где они стоят и какие видны", "Where they sit and which are shown", ja: "ボタンの位置と表示するもの", pt: "Onde ficam e quais aparecem", zh: "按钮的位置以及显示哪些"), items, |i| {
         match i {
@@ -205,6 +215,7 @@ pub(crate) unsafe fn buttons_page() {
             11 => toggle(Opt::NoSearch),
             12 => toggle(Opt::NoTaskView),
             13 => toggle(Opt::NoGear),
+            14 => toggle(Opt::SearchPill),
             _ => return style_menu(),
         }
         relook(true);
@@ -224,6 +235,8 @@ pub(crate) unsafe fn windows_page() {
         fly::MItem::new(t!("Панель на каждом мониторе", "A bar on every monitor", ja: "すべてのモニターにバー", pt: "Uma barra em cada monitor", zh: "每个显示器都有任务栏")).on(second::enabled()),
         fly::MItem::new(t!("Alt+Tab показывает окна только своего монитора", "Alt+Tab shows only the windows of its monitor", ja: "Alt+Tab はそのモニターのウィンドウだけを表示", pt: "Alt+Tab mostra só as janelas do próprio monitor", zh: "Alt+Tab 只显示本显示器上的窗口")).on(st::alttab_per_monitor()),
         fly::MItem::new(t!("Крупные карточки Alt+Tab", "Large Alt+Tab cards", ja: "Alt+Tab のカードを大きく", pt: "Cartões grandes no Alt+Tab", zh: "Alt+Tab 大卡片")).on(crate::opt(Opt::BigAltTab) != 0),
+        fly::MItem::head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知")),
+        fly::MItem::new(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）")).on(crate::opt(Opt::NoToasts) == 0),
     ];
     gear_page("\u{E7F4}", t!("Окна и мониторы", "Windows and monitors", ja: "ウィンドウとモニター", pt: "Janelas e monitores", zh: "窗口与显示器"), t!("Как ведут себя окна", "How windows behave", ja: "ウィンドウの動作", pt: "Como as janelas se comportam", zh: "窗口的行为"), items, |i| {
         match i {
@@ -235,6 +248,7 @@ pub(crate) unsafe fn windows_page() {
             }
             6 => st::set_alttab_per_monitor(!st::alttab_per_monitor()),
             7 => toggle(Opt::BigAltTab),
+            9 => toggle(Opt::NoToasts),
             _ => return style_menu(),
         }
         windows_page();
