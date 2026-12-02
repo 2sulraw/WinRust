@@ -130,7 +130,6 @@ const BAR_H: i32 = 40;
 const NONE: i32 = -1;
 const SEARCH: i32 = -10;
 const TASKVIEW: i32 = -14; // Task View button (virtual desktops), right of search (#83)
-const LEAD: i32 = 2; // slots before Start: search, Task View
 const CLOCK: i32 = -4;
 const LANG: i32 = -6;
 const WIFI_I: i32 = -7;
@@ -142,6 +141,7 @@ const GEAR: i32 = -12; // the gear at the left end: the Style menu
 const GEAR_X: (i32, i32) = (6, 36); // its left edge and width, before scaling (sc() is applied where used)
 const POW_R: i32 = -15; // Restart button next to the clock (#173)
 const POW_S: i32 = -16; // Shut down button
+const KEYB: i32 = -17; // touch keyboard button, in the same pill (#195)
 // The right group: the language label, then one pill with the wifi, the volume and (on a laptop) the battery with its
 // percentage. layout() adds these up and paint() draws them at the same offsets, so the group is as wide as it draws.
 const SYS_LANG: i32 = 42; // the language label's slot
@@ -208,6 +208,35 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 fn appdata_file(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(name)
 }
+
+/// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
+#[derive(Clone, Copy)]
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay }
+pub(crate) const OPTS: [(Opt, &str); 7] = [
+    (Opt::NoSearch, "topbar-no-search.txt"),
+    (Opt::NoTaskView, "topbar-no-taskview.txt"),
+    (Opt::NoGear, "topbar-no-gear.txt"),
+    (Opt::StartFirst, "topbar-start-first.txt"),
+    (Opt::Keyboard, "topbar-keyboard.txt"),
+    (Opt::BigAltTab, "topbar-big-alttab.txt"),
+    (Opt::HideDelay, "topbar-hide-delay.txt"),
+];
+static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 7]> = std::sync::OnceLock::new();
+
+fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 7] {
+    OPT_VALS.get_or_init(|| OPTS.map(|(_, f)| std::fs::read_to_string(appdata_file(f)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).into()))
+}
+
+pub(crate) fn opt(o: Opt) -> u32 {
+    opt_vals()[o as usize].load(Relaxed)
+}
+
+pub(crate) fn set_opt(o: Opt, v: u32) {
+    opt_vals()[o as usize].store(v, Relaxed);
+    let f = appdata_file(OPTS[o as usize].1);
+    let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
+}
+
 fn uses(name: &str) -> u32 {
     USAGE
         .lock()
@@ -508,6 +537,7 @@ unsafe fn tip_text(h: i32) -> String {
         TASKVIEW => t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas").into(),
         POW_R => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启").into(),
         POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机").into(),
+        KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘").into(),
         0 => "Start".into(),
         TAPP => "Hidden icons".into(),
         GEAR => t!("Стиль", "Style", ja: "スタイル", pt: "Estilo", zh: "样式").into(),
@@ -669,7 +699,8 @@ unsafe fn sw_layout(sw: HWND) {
     let (scr, sch) = (mon.right - mon.left, mon.bottom - mon.top);
     let pad = sc(thumbs::GAP) + sc(4);
     let wins = SW.with_borrow(|(v, _)| v.clone());
-    let (mut rects, tw, th) = thumbs::grid(wins.len(), scr * 9 / 10 - 2 * pad, sch * 8 / 10 - 2 * pad, sc(thumbs::CARD_W * 3 / 2), sc(thumbs::CARD_H * 3 / 2), sc(thumbs::GAP)); // bigger than hover previews (#190)
+    let k = if opt(Opt::BigAltTab) != 0 { 5 } else { 3 }; // halves: bigger than the hover previews (#190)
+    let (mut rects, tw, th) = thumbs::grid(wins.len(), scr * 9 / 10 - 2 * pad, sch * 8 / 10 - 2 * pad, sc(thumbs::CARD_W * k / 2), sc(thumbs::CARD_H * k / 2), sc(thumbs::GAP));
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
@@ -712,6 +743,9 @@ unsafe fn alt_done(cancel: bool) {
     let (v, i) = SW.take();
     let target = v.get(i).copied().filter(|_| !cancel);
     if let Some(w) = target {
+        if w as isize != FS_WND.get() {
+            FS_LEFT.set(now_ms()); // the user left the fullscreen window: no settling wait (#269)
+        }
         bring(w);
     }
     // we took the focus and made the switcher activatable because a game was clipping the pointer: put the style back,
@@ -921,6 +955,19 @@ unsafe fn work_area_drifted() -> bool {
     let mut current: RECT = zeroed();
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0
         && (current.left, current.top, current.right, current.bottom) != want
+}
+
+/// Explorer can insist on its own work area and answer every correction with another change: maximized windows then
+/// resized without end (#312). Three corrections a minute, then Explorer's answer stays until the minute is over.
+fn drift_gate((start, n): (u64, u32), now: u64) -> ((u64, u32), bool) {
+    if n == 0 || now.saturating_sub(start) > 60_000 { ((now, 1), true) } else { ((start, n.min(3) + 1), n < 3) }
+}
+
+unsafe fn may_fix_drift() -> bool {
+    thread_local! { static GATE: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; }
+    let (next, ok) = drift_gate(GATE.get(), now_ms());
+    GATE.set(next);
+    ok
 }
 
 /// A window that was already maximized keeps its old height when the work area shrinks: trim it (size only, no restore).
@@ -1613,11 +1660,16 @@ fn power_off_marker() -> PathBuf {
 
 /// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
 fn power_keys() -> &'static [i32] {
-    if power_off_marker().exists() { &[] } else { &[POW_R, POW_S] }
+    match (opt(Opt::Keyboard) != 0, power_shown()) {
+        (true, true) => &[KEYB, POW_R, POW_S],
+        (true, false) => &[KEYB],
+        (false, true) => &[POW_R, POW_S],
+        (false, false) => &[],
+    }
 }
 
 pub(crate) fn power_shown() -> bool {
-    !power_keys().is_empty()
+    !power_off_marker().exists()
 }
 
 pub(crate) fn set_power_shown(on: bool) {
@@ -1636,6 +1688,47 @@ unsafe fn power_click(key: i32) {
     }
 }
 
+/// Right click on Restart (#270): Windows' own startup options hold Safe Mode (three kinds) and "disable driver signature
+/// enforcement" for one boot, so nothing in the boot configuration has to be changed and put back.
+pub(crate) unsafe fn restart_menu(x: i32) {
+    let items = vec![
+        fly::MItem::new(t!("Особые варианты загрузки", "Advanced startup", ja: "起動オプション", pt: "Inicialização avançada", zh: "高级启动")),
+        fly::MItem::new(t!("Настройки UEFI (BIOS)", "UEFI (BIOS) settings", ja: "UEFI (BIOS) 設定", pt: "Configurações UEFI (BIOS)", zh: "UEFI (BIOS) 设置")),
+    ];
+    let sub = t!("Безопасный режим, отключение проверки драйверов", "Safe Mode, driver signature off", ja: "セーフ モード、ドライバー署名の無効化", pt: "Modo de segurança, assinatura de drivers", zh: "安全模式、禁用驱动签名");
+    fly::menu(x, Some((null_mut(), "\u{E777}", t!("Перезагрузить в…", "Restart to…", ja: "再起動先…", pt: "Reiniciar em…", zh: "重启到…").to_string(), sub.to_string())), items, |i| {
+        let args: &[&str] = if i == 0 { &["/r", "/o", "/t", "0"] } else { &["/r", "/fw", "/t", "0"] };
+        let ok = Command::new("shutdown.exe").args(args).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success());
+        if !ok {
+            let t = t!("Windows отказала в такой перезагрузке (нужны UEFI и права администратора)", "Windows refused this restart (it needs UEFI and administrator rights)", ja: "この再起動は拒否されました (UEFI と管理者権限が必要です)", pt: "O Windows recusou (precisa de UEFI e direitos de administrador)", zh: "Windows 拒绝了此重启（需要 UEFI 和管理员权限）");
+            MessageBoxW(BAR.load(Relaxed) as HWND, wide(t).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+        }
+    });
+}
+
+/// "Close the bar" (#302): under rs-shell the bar came straight back, and without Explorer there was no taskbar to go back to.
+pub(crate) fn close_bar() {
+    thread::spawn(|| unsafe {
+        use winrust_common::{launch, proc, settings};
+        let with = |exe: &str, arg: &str| proc::pids(exe).into_iter().filter(|&p| proc::cmdline(p).is_some_and(|c| c.contains(arg))).collect::<Vec<_>>();
+        with("rs-shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
+        if find_other("Shell_TrayWnd").is_null() {
+            with("rust-explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
+            settings::mark_autostart_done();
+            if !(proc::elevated() && launch::program(r"C:\Windows\explorer.exe")) {
+                let _ = proc::start_shell_explorer();
+            }
+            for _ in 0..100 {
+                if !find_other("Shell_TrayWnd").is_null() {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        PostMessageW(BAR.load(Relaxed) as HWND, WM_CLOSE, 0, 0);
+    });
+}
+
 /// Draws the power buttons; `cell(start, len)` is the button's rectangle along the bar.
 unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     let pill = cell(l.power.0, l.power.1 - l.power.0);
@@ -1644,7 +1737,46 @@ unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl 
     for (i, &k) in power_keys().iter().enumerate() {
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
         glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.6), mix(pal().hover, pal().accent, 0.35), sc(8));
-        text(dc, if k == POW_R { "\u{E777}" } else { "\u{E7E8}" }, rc, pal().text, DT_CENTER);
+        text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
+    }
+}
+
+/// The buttons that share the row with Start and the apps, without the hidden ones (#277).
+fn lead_keys() -> &'static [i32] {
+    match (opt(Opt::NoSearch) == 0, opt(Opt::NoTaskView) == 0) {
+        (true, true) => &[SEARCH, TASKVIEW],
+        (true, false) => &[SEARCH],
+        (false, true) => &[TASKVIEW],
+        (false, false) => &[],
+    }
+}
+
+/// What sits in slot `i` of the row: `first` = Start before the lead buttons (#226), `corner` = Start is not in the row at all.
+fn slot_key(i: i32, lead: &[i32], first: bool, corner: bool) -> i32 {
+    let n = lead.len() as i32;
+    if corner {
+        return if i < n { lead[i as usize] } else { i - n + 1 };
+    }
+    match i - first as i32 {
+        -1 => 0,
+        k if k < n => lead[k as usize],
+        _ => i - n,
+    }
+}
+
+/// The gear, search and Task View; `cell(start, len)` is a button's rectangle along the bar.
+unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
+    SelectObject(dc, f_glyph);
+    let all = [
+        (GEAR, (opt(Opt::NoGear) == 0).then_some(l.gear_x), sc(GEAR_X.1), "\u{E713}"),
+        (SEARCH, l.lead_pos(SEARCH), l.bw, "\u{E721}"),
+        (TASKVIEW, l.lead_pos(TASKVIEW), l.bw, "\u{E7C4}"),
+    ];
+    for (k, at, len, glyph) in all {
+        let Some(at) = at else { continue };
+        let rc = cell(at, len);
+        glow(dc, k, hot == k, rc, pal().bg, pal().hover, sc(8));
+        text(dc, glyph, rc, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
     }
 }
 
@@ -1657,6 +1789,7 @@ struct Layout {
     power: (i32, i32),
     apps: (i32, i32),
     sys: (i32, i32),
+    lead: i32, // how many slots the row gives to search and Task View
     wid: (i32, i32), // the mods' widgets, between the tray icons and the system group
     clock: (i32, i32),
 }
@@ -1666,9 +1799,14 @@ impl Layout {
         if i == 0 {
             self.start_x
         } else {
-            let lead = if i18n::style::start_left() { LEAD - 1 } else { LEAD };
-            self.x0 + (i + lead) * (self.bw + self.gap)
+            self.x0 + (i + self.lead - i32::from(i18n::style::start_left())) * (self.bw + self.gap)
         }
+    }
+
+    /// Where a lead button (search, Task View) starts; None when it is hidden.
+    fn lead_pos(&self, key: i32) -> Option<i32> {
+        let first = opt(Opt::StartFirst) != 0 && !i18n::style::start_left();
+        lead_keys().iter().position(|&k| k == key).map(|i| self.x0 + (i as i32 + first as i32) * (self.bw + self.gap))
     }
 }
 
@@ -1724,7 +1862,7 @@ unsafe fn drag_target(hwnd: HWND, x: i32, y: i32) -> Option<DragButton> {
     let (axis, length) = if vert() { (y, rect.bottom) } else { (x, rect.right) };
     let layout = layout(length);
     let count = BTNS.with_borrow(|b| b.len()) as i32;
-    let lead = if i18n::style::start_left() { LEAD - 1 } else { LEAD }; // the same slots as Layout::btn_pos
+    let lead = layout.lead - i32::from(i18n::style::start_left()); // the same slots as Layout::btn_pos
     drag_slot(axis, layout.x0, layout.bw, layout.gap, count, layout.apps.0, lead).and_then(button_key)
 }
 
@@ -1744,11 +1882,12 @@ fn layout(w: i32) -> Layout {
     let margin = (w - apps.0) + sc(8); // keep the button group centered and clear of both sides
     let sl = i18n::style::start_left();
     let btns_len = BTNS.with_borrow(|b| b.len()) as i32;
-    let total_n = btns_len + LEAD; // + the search and Task View slots
+    let lead = lead_keys().len() as i32;
+    let total_n = btns_len + lead; // + the search and Task View slots
     let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + [-6, 0, 8][i18n::style::bar_size() as usize % 3]));
     let group_n = total_n - i32::from(sl);
     // centered on search + (Start if not pinned left) + pins only: opening an unpinned window adds a button on the right instead of shifting left
-    let fixed = (PINS.with_borrow(|p| p.len()) as i32 + LEAD + if sl { 0 } else { 1 }).min(group_n);
+    let fixed = (PINS.with_borrow(|p| p.len()) as i32 + lead + if sl { 0 } else { 1 }).min(group_n);
     // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
     let right_limit = w - margin - (group_n * (bw + gap) - gap);
     let centered = (w - (fixed * (bw + gap) - gap)) / 2;
@@ -1758,10 +1897,10 @@ fn layout(w: i32) -> Layout {
     } else {
         (0, sc(GEAR_X.0))
     };
-    let left_min = gear_x + sc(GEAR_X.1 + 6);
+    let left_min = gear_x + if opt(Opt::NoGear) != 0 { 0 } else { sc(GEAR_X.1 + 6) };
     let x0 = if i18n::style::align_left() { 0 } else { centered }.min(right_limit).max(left_min); // clear of the gear (and Start if pinned left)
-    let start_x = if sl { start_left_x } else { x0 + LEAD * (bw + gap) };
-    Layout { gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock }
+    let start_x = if sl { start_left_x } else { x0 + if opt(Opt::StartFirst) != 0 { 0 } else { lead * (bw + gap) } };
+    Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock }
 }
 
 unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
@@ -1769,15 +1908,15 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     GetClientRect(hwnd, &mut r);
     // a side bar runs the same layout along its height
     let (x, l) = if vert() { (y, layout(r.bottom)) } else { (x, layout(r.right)) };
-    let sl = i18n::style::start_left();
+    let (sl, gear) = (i18n::style::start_left(), opt(Opt::NoGear) == 0);
     if sl {
         if x < l.start_x + l.bw {
             return 0; // Start reaches all the way to the screen corner
         }
-        if x >= l.gear_x && x < l.gear_x + sc(GEAR_X.1) {
+        if gear && x >= l.gear_x && x < l.gear_x + sc(GEAR_X.1) {
             return GEAR;
         }
-    } else if x < l.gear_x + sc(GEAR_X.1) {
+    } else if gear && x < l.gear_x + sc(GEAR_X.1) {
         return GEAR;
     }
     if x >= l.clock.1 {
@@ -1800,9 +1939,9 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     if x >= l.apps.0 {
         return TAPP + (x - l.apps.0) / sc(24);
     }
-    let n = BTNS.with_borrow(|b| b.len()) as i32 + LEAD - i32::from(sl);
+    let n = BTNS.with_borrow(|b| b.len()) as i32 + l.lead - i32::from(sl);
     let (d, i) = (x - l.x0, (x - l.x0) / (l.bw + l.gap));
-    if d < 0 || d % (l.bw + l.gap) >= l.bw || i >= n { NONE } else if i == 0 { SEARCH } else if i == 1 { TASKVIEW } else { i - LEAD + i32::from(sl) }
+    if d < 0 || d % (l.bw + l.gap) >= l.bw || i >= n { NONE } else { slot_key(i, lead_keys(), opt(Opt::StartFirst) != 0, sl) }
 }
 
 // ---------- animation ----------
@@ -1974,6 +2113,10 @@ unsafe fn fs_settled(now_fs: bool) -> bool {
     if !FULLSCREEN.load(Relaxed) {
         return false;
     }
+    if now_ms().saturating_sub(FS_LEFT.get()) < 1500 {
+        FS_OFF.set(0);
+        return false;
+    }
     // the same window back with a frame (video left fullscreen) or gone: no game switching, no wait (#269)
     let w = FS_WND.get() as HWND;
     if !w.is_null() && (IsWindow(w) == 0 || (GetForegroundWindow() == w && IsIconic(w) == 0 && GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION)) {
@@ -2004,11 +2147,6 @@ fn covers_monitor(r: RECT, m: RECT, caption: bool, zoomed: bool) -> bool {
     r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
 }
 
-/// True when no app window is on screen (none open, or all minimized: Win+D): the user is looking at the desktop.
-unsafe fn desktop_now() -> bool {
-    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).all(|&w| IsIconic(w) != 0))
-}
-
 unsafe fn fs_update(hwnd: HWND) {
     second::update(hwnd);
     let fs = fs_settled(fullscreen_now(hwnd));
@@ -2016,17 +2154,17 @@ unsafe fn fs_update(hwnd: HWND) {
     // edges all the time); Win opens Start, which brings the bar with it
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    // desktop in front: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
+    // auto-hide: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
     let now = now_ms();
     let sh = GetSystemMetrics(SM_CYSCREEN);
     let sw = GetSystemMetrics(SM_CXSCREEN);
     let over = if vert() {
         if i18n::style::side() == i18n::style::Side::Left { pt.x <= 0 || (pt.x < bar_h() && BAR_P.get() > 0.0) } else { pt.x >= sw - 1 || (pt.x >= sw - bar_h() && BAR_P.get() > 0.0) }
     } else if at_top() { pt.y <= 0 || (pt.y < bar_h() && BAR_P.get() > 0.0) } else { pt.y >= sh - 1 || (pt.y >= sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) };
-    if fs || !(i18n::style::autohide() || desktop_now() || dock_covered()) || fly::any_open() || over {
+    if fs || !(i18n::style::autohide() || dock_covered()) || fly::any_open() || over {
         DESK_T.set(now);
     }
-    let desk = !fs && now.saturating_sub(DESK_T.get()) >= 2000;
+    let desk = !fs && now.saturating_sub(DESK_T.get()) >= match opt(Opt::HideDelay) { 0 => 2000, ms => ms as u64 }; // #321
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);
     }
@@ -2038,9 +2176,9 @@ unsafe fn fs_update(hwnd: HWND) {
         }
         bar_anim(hwnd);
     }
-    // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, desktop, bar away); otherwise
+    // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, bar away); otherwise
     // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
-    let poll = i18n::style::autohide() || dock() || desktop_now() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
+    let poll = i18n::style::autohide() || dock() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
     if FS_POLL.replace(poll) != poll {
         if poll {
             SetTimer(hwnd, 3, 250, None);
@@ -2051,6 +2189,7 @@ unsafe fn fs_update(hwnd: HWND) {
 }
 
 thread_local! {
+    static FS_LEFT: Cell<u64> = const { Cell::new(0) }; // when Alt+Tab last picked another window than the fullscreen one
     static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
 }
 
@@ -2315,19 +2454,8 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let hot = HOT.get();
     let active_bg = mix(pal().active, pal().accent, 0.12);
     let cell = |y: i32, len: i32| RECT { left: lft, top: y, right: rgt, bottom: y + len };
-    let dim = mix(pal().dim, pal().text, 0.5);
 
-    let gr = cell(l.gear_x, sc(GEAR_X.1));
-    glow(dc, GEAR, hot == GEAR, gr, pal().bg, pal().hover, sc(8));
-    SelectObject(dc, f_glyph);
-    text(dc, "\u{E713}", gr, if hot == GEAR { pal().text } else { dim }, DT_CENTER);
-
-    let sb = cell(l.x0, l.bw);
-    glow(dc, SEARCH, hot == SEARCH, sb, pal().bg, pal().hover, sc(8));
-    text(dc, "\u{E721}", sb, if hot == SEARCH { pal().text } else { dim }, DT_CENTER);
-    let tb = cell(l.x0 + l.bw + l.gap, l.bw);
-    glow(dc, TASKVIEW, hot == TASKVIEW, tb, pal().bg, pal().hover, sc(8));
-    text(dc, "\u{E7C4}", tb, if hot == TASKVIEW { pal().text } else { dim }, DT_CENTER);
+    paint_lead(dc, &l, hot, f_glyph, cell);
 
     BTNS.with_borrow(|btns| {
         for (i, b) in btns.iter().enumerate() {
@@ -2539,20 +2667,7 @@ unsafe fn paint(hwnd: HWND) {
     let hot = HOT.get();
     let active_bg = mix(pal().active, pal().accent, 0.12); // the focused app's button: a hint of the accent, not plain grey
 
-    // the gear: the Style menu
-    let gr = RECT { left: l.gear_x, top, right: l.gear_x + sc(GEAR_X.1), bottom: bot };
-    glow(dc, GEAR, hot == GEAR, gr, pal().bg, pal().hover, sc(8));
-    SelectObject(dc, f_glyph);
-    text(dc, "\u{E713}", gr, if hot == GEAR { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
-
-    // search button (left of Start)
-    let sb = RECT { left: l.x0, top, right: l.x0 + l.bw, bottom: bot };
-    glow(dc, SEARCH, hot == SEARCH, sb, pal().bg, pal().hover, sc(8));
-    SelectObject(dc, f_glyph);
-    text(dc, "\u{E721}", sb, if hot == SEARCH { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
-    let tb = RECT { left: l.x0 + l.bw + l.gap, top, right: l.x0 + 2 * l.bw + l.gap, bottom: bot };
-    glow(dc, TASKVIEW, hot == TASKVIEW, tb, pal().bg, pal().hover, sc(8));
-    text(dc, "\u{E7C4}", tb, if hot == TASKVIEW { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+    paint_lead(dc, &l, hot, f_glyph, cell);
 
     // Start, pinned apps, open windows (center)
     BTNS.with_borrow(|btns| {
@@ -2699,13 +2814,18 @@ unsafe fn keys(vks: &[u16]) {
     vks.iter().rev().for_each(|&v| send(v, true));
 }
 
-/// Releases `vk` alone: a swallowed key-up handed back to the shell as a synthetic one (see `run::kb_hook`).
-unsafe fn key_up(vk: u16) {
-    let mut i: INPUT = zeroed();
-    i.r#type = INPUT_KEYBOARD;
-    i.Anonymous.ki.wVk = vk;
-    i.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(1, &i, size_of::<INPUT>() as i32);
+/// Releases a Win key with an unassigned key tap before it (so no Start opens): one SendInput call, so no real key lands in
+/// between. false = Windows took nothing or only a part.
+unsafe fn win_release(vk: u16) -> bool {
+    let key = |vk: u16, flags: u32| {
+        let mut i: INPUT = zeroed();
+        i.r#type = INPUT_KEYBOARD;
+        i.Anonymous.ki.wVk = vk;
+        i.Anonymous.ki.dwFlags = flags;
+        i
+    };
+    let v = [key(0xE8, 0), key(0xE8, KEYEVENTF_KEYUP), key(vk, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
+    SendInput(v.len() as u32, v.as_ptr(), size_of::<INPUT>() as i32) == v.len() as u32
 }
 
 /// WM_CLOSE. A window of an elevated app ignores it from our normal-rights process (UIPI), so then
@@ -3128,6 +3248,8 @@ unsafe fn start_menu() {
             _ => open(&wide(to)),
         }
     });
+    // Windows' own letters (#321): Win+X, U, U shuts down
+    fly::menu_keys(&["f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "n", "e", "r", "d", "", "", "us", "ur", "uu"]);
 }
 
 /// Puts the open, not minimized windows side by side in the work area.
@@ -3336,6 +3458,8 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         }
         SHOWDESK if left => winrust_common::desktop::toggle(),
         POW_R | POW_S if left => power_click(h),
+        POW_R => restart_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), POW_R)),
+        KEYB if left => fly::touch_keyboard(),
         GEAR => style_menu(),
         TAPP..=-900 => {
             let slot = (h - TAPP) as usize;
@@ -3412,11 +3536,10 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
     (if vert() { 0 } else { bar_x_w().0 }) + match h {
         GEAR => l.gear_x + sc(GEAR_X.1 / 2),
-        SEARCH => l.x0 + l.bw / 2,
-        TASKVIEW => l.x0 + (l.bw + l.gap) + l.bw / 2,
+        SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.clock.1 + sc(3),
-        POW_R | POW_S => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
+        POW_R | POW_S | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
         LANG => l.sys.0 + sc(21),
         WIFI_I => l.sys.0 + sc(58),
         VOL_I => l.sys.0 + sc(90),
@@ -3539,7 +3662,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TIMER => {
             hide_taskbar_if_shown();
-            if work_area_drifted() { place(hwnd); }
+            if work_area_drifted() && may_fix_drift() { place(hwnd); }
             refresh_status();
             if widgets::poll() {
                 // a mod's widget text changed (a file date check, once a second); this tick may run on another window
@@ -3637,13 +3760,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         CALLBACK => {
             if wp == ABN_FULLSCREENAPP as usize {
                 fs_update(hwnd);
-            } else if wp == ABN_POSCHANGED as usize {
+            } else if wp == ABN_POSCHANGED as usize && may_fix_drift() {
                 place(hwnd);
             }
         }
         WM_DISPLAYCHANGE => place(hwnd),
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
-            if work_area_drifted() { place(hwnd); }
+            if work_area_drifted() && may_fix_drift() { place(hwnd); }
         }
         WM_DESTROY => {
             let mut ab: APPBARDATA = zeroed();
@@ -3788,6 +3911,8 @@ fn main() {
             windows_sys::Win32::UI::Accessibility::SetWinEventHook(a, b, null_mut(), Some(win_event), 0, 0, 2);
         }
         thread::spawn(|| {
+            // every key waits for this thread: a game using all cores must not delay it (#308)
+            windows_sys::Win32::System::Threading::SetThreadPriority(windows_sys::Win32::System::Threading::GetCurrentThread(), 15); // THREAD_PRIORITY_TIME_CRITICAL
             let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
             // Windows silently drops a low-level hook that once answers too slowly (busy boot), leaving Win+R, Start and
             // Alt+Tab dead with no explorer to fall back on: set it again now and then. Callbacks run only inside
@@ -3834,6 +3959,14 @@ mod pin_match_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn work_area_fights_end() {
+        let mut g = (0, 0);
+        let ok: Vec<bool> = (0..5).map(|i| { let (n, ok) = super::drift_gate(g, 1000 + i); g = n; ok }).collect();
+        assert_eq!(ok, [true, true, true, false, false]);
+        assert!(super::drift_gate(g, 70_000).1);
+    }
+
     #[test]
     fn magnet_picks_the_nearest_edge_within_reach() {
         let r = windows_sys::Win32::Foundation::RECT { left: 105, top: 50, right: 505, bottom: 350 };
@@ -3898,6 +4031,19 @@ mod tests {
         assert!(!covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1032 }, m, false, false)); // leaves the bar's strip
     }
 
+    #[test]
+    fn slots_follow_the_hidden_buttons_and_start() {
+        use super::{SEARCH, TASKVIEW, slot_key};
+        let row = |lead: &[i32], first, corner| (0..4).map(|i| slot_key(i, lead, first, corner)).collect::<Vec<_>>();
+        assert_eq!(row(&[SEARCH, TASKVIEW], false, false), [SEARCH, TASKVIEW, 0, 1]);
+        assert_eq!(row(&[SEARCH, TASKVIEW], true, false), [0, SEARCH, TASKVIEW, 1]);
+        assert_eq!(row(&[SEARCH, TASKVIEW], true, true), [SEARCH, TASKVIEW, 1, 2]); // Start in the corner
+        assert_eq!(row(&[TASKVIEW], false, false), [TASKVIEW, 0, 1, 2]);
+        assert_eq!(row(&[], true, false), [0, 1, 2, 3]);
+        assert_eq!(row(&[], false, true), [1, 2, 3, 4]);
+    }
+
+    #[test]
     fn pinned_and_running_items_can_be_reordered_together() {
         use super::DragButton::{Pin, Window};
         let mut items = vec![Pin(vec![1]), Window(42), Pin(vec![2])];

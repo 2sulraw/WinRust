@@ -545,6 +545,9 @@ fn network_rows() -> Vec<Row> {
             let note = wifi_note(&n);
             rows.push(Row::Wifi(n, note));
         }
+        if wifi::DENIED.load(std::sync::atomic::Ordering::Relaxed) {
+            rows.push(Row::Info(t!("Список сетей скрыт Windows", "Windows hides the networks", ja: "Windows がネットワークを非表示にしています", pt: "O Windows oculta as redes", zh: "Windows 隐藏了网络列表").into(), t!("включите геолокацию для приложений", "turn on location for desktop apps", ja: "アプリの位置情報を有効にしてください", pt: "ative a localização para aplicativos", zh: "请为桌面应用开启定位").into()));
+        }
         if radio.is_some_and(|r| r.0 && r.1) {
             rows.push(Row::Cycle(t!("Другая сеть…", "Other network…", ja: "その他のネットワーク…", pt: "Outra rede…", zh: "其他网络…").into(), String::new, Op::Hidden));
         }

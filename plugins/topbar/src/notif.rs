@@ -70,10 +70,13 @@ pub fn dismiss(id: u32) {
 }
 
 pub fn clear() {
-    if let Some(v) = LIST.lock().unwrap().as_mut() {
-        v.clear();
-    }
-    run(Some(Box::new(|l| _ = l.ClearNotifications())));
+    let ids: Vec<u32> = LIST.lock().unwrap().as_mut().map(|v| v.drain(..).map(|n| n.id).collect()).unwrap_or_default();
+    run(Some(Box::new(move |l| {
+        let _ = l.ClearNotifications(); // fails for an unpackaged app like this one: they came back on the next look (#315)
+        for id in ids {
+            let _ = l.RemoveNotification(id);
+        }
+    })));
 }
 
 #[cfg(test)]
