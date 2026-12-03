@@ -784,6 +784,7 @@ thread_local! {
     static NAV: RefCell<Vec<NavItem>> = const { RefCell::new(Vec::new()) };
     static NAVWND: Cell<isize> = const { Cell::new(0) };
     static NAVHOT: Cell<i32> = const { Cell::new(-1) };
+    static NAVSCROLL: Cell<i32> = const { Cell::new(0) }; // px the pane is scrolled down (many drives, #326)
 }
 
 /// Folders the user pinned to Quick access: %APPDATA%\WinRust\rust-explorer-pins.txt, one path per line.
@@ -922,9 +923,22 @@ pub unsafe fn layout_children(cw: i32, ch: i32) {
     fit_columns(list);
 }
 
+/// The pane's scroll offset after moving by `by` px: never past the first or the last item.
+fn nav_clamp(cur: i32, by: i32, content: i32, view: i32) -> i32 {
+    (cur + by).min(content - view).max(0)
+}
+
+unsafe fn nav_scroll(hwnd: HWND, by: i32) {
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut cr);
+    let content = NAV.with_borrow(|n| n.iter().map(nav_h).sum::<i32>()) + sc(16);
+    let s = nav_clamp(NAVSCROLL.get(), by, content, cr.bottom);
+    if NAVSCROLL.replace(s) != s { InvalidateRect(hwnd, ptr::null(), 0); }
+}
+
 /// Item under y (None over headings or empty space).
 fn nav_hit(y: i32) -> Option<usize> {
-    let mut top = sc(8);
+    let mut top = sc(8) - NAVSCROLL.get();
     NAV.with_borrow(|n| {
         for (i, it) in n.iter().enumerate() {
             let hgt = nav_h(it);
@@ -936,6 +950,7 @@ fn nav_hit(y: i32) -> Option<usize> {
 }
 
 unsafe fn paint_nav(hwnd: HWND) {
+    nav_scroll(hwnd, 0); // the window grew or a drive left: back inside the list
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = std::mem::zeroed();
@@ -955,7 +970,7 @@ unsafe fn paint_nav(hwnd: HWND) {
     let hot = NAVHOT.get();
     NAV.with_borrow(|n| {
         let here = n.iter().enumerate().filter(|(_, it)| !it.path.as_os_str().is_empty() && cur.starts_with(&it.path.to_string_lossy().to_lowercase())).max_by_key(|(_, it)| it.path.as_os_str().len()).map(|(i, _)| i);
-        let mut y = sc(8);
+        let mut y = sc(8) - NAVSCROLL.get();
         for (i, it) in n.iter().enumerate() {
             if it.path.as_os_str().is_empty() {
                 SelectObject(dc, f_head);
@@ -1012,6 +1027,8 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
             if NAVHOT.replace(k) != k { InvalidateRect(h, ptr::null(), 0); }
         }
         WM_MOUSELEAVE => { NAVHOT.set(-1); InvalidateRect(h, ptr::null(), 0); }
+        // one wheel notch (120) = two rows
+        WM_MOUSEWHEEL => nav_scroll(h, -i32::from((wp >> 16) as u16 as i16) * sc(NAV_ROW * 2) / 120),
         WM_RBUTTONUP => {
             if let Some(i) = nav_hit(y) { PostMessageW(GetParent(h), WM_UI, 22, i as isize); }
         }
@@ -1025,4 +1042,16 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     0
+}
+
+#[cfg(test)]
+mod nav_tests {
+    #[test]
+    fn pane_scroll_stays_inside_the_list() {
+        use super::nav_clamp;
+        assert_eq!(nav_clamp(0, -50, 900, 400), 0);
+        assert_eq!(nav_clamp(0, 50, 900, 400), 50);
+        assert_eq!(nav_clamp(480, 50, 900, 400), 500);
+        assert_eq!(nav_clamp(500, 0, 300, 400), 0); // everything fits
+    }
 }

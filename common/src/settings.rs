@@ -199,7 +199,8 @@ fn run(uri: &str) {
         started = true;
     }
     // through explorer.exe: the page opens with the user's normal token even when this process is elevated
-    for _ in 0..2 {
+    // Explorer that never became the shell would take the address for a folder and show a file window (#328)
+    for _ in 0..if explorer_shell() { 2 } else { 0 } {
         let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
         wait(80, || !proc::pids(SETTINGS).is_empty());
         sleep(Duration::from_secs(1));
