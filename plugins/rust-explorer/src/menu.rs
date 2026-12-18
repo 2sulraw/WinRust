@@ -311,7 +311,7 @@ unsafe fn shape() {
         DwmSetWindowAttribute(hwnd, BORDER_COLOR, &COLOR_NONE as *const _ as *const _, size_of::<u32>() as u32);
         let d = sc(16); // the corner diameter Windows 11 gives its own menus
         let rgn = CreateRoundRectRgn(2, 2, w - 1, h - 1, d, d);
-        SetWindowRgn(hwnd, rgn, TRUE); // the window owns the region from then on, so it is not deleted
+        SetWindowRgn(hwnd, rgn, 0); // do not force a re-entrant repaint mid-WM_DRAWITEM; the window owns the region
         SHAPED.with(|c| {
             let mut a = c.get();
             a.rotate_left(1);
@@ -350,11 +350,34 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     let di = &*(lp as *const DRAWITEMSTRUCT);
     shape(); // every popup loses its frame, extension items included
     let Some(e) = ours(di.CtlType, di.itemData) else { return false };
-    let (dc, r) = (di.hDC, di.rcItem);
+    let (target, orig_r) = (di.hDC, di.rcItem);
+    let (w, h) = (orig_r.right - orig_r.left, orig_r.bottom - orig_r.top);
+    let (dc, r, offscreen) = if w > 0 && h > 0 {
+        let mem = CreateCompatibleDC(target);
+        let bmp = if mem.is_null() { std::ptr::null_mut() } else { CreateCompatibleBitmap(target, w, h) };
+        if !mem.is_null() && !bmp.is_null() {
+            let prev = SelectObject(mem, bmp);
+            (mem, RECT { left: 0, top: 0, right: w, bottom: h }, Some((bmp, prev)))
+        } else {
+            if !mem.is_null() { DeleteDC(mem); }
+            (target, orig_r, None)
+        }
+    } else {
+        (target, orig_r, None)
+    };
+    let flush = || {
+        if let Some((bmp, prev)) = offscreen {
+            BitBlt(target, orig_r.left, orig_r.top, w, h, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, prev);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+    };
     fill(dc, r, pal().bg, 0);
     if e.sep {
         let y = (r.top + r.bottom) / 2;
         fill(dc, RECT { left: r.left + sc(12), top: y, right: r.right - sc(12), bottom: y + 1 }, pal().line, 0);
+        flush();
         return true;
     }
     if di.itemState & ODS_SELECTED != 0 && !e.off {
@@ -394,8 +417,10 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     SelectObject(dc, old);
     DeleteObject(f_txt);
     DeleteObject(f_glyph);
+    flush();
     if e.sub {
-        ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); // keeps the system from painting its own arrow over ours
+        // Only exclude the submenu arrow slot so the label and icon stay paintable if the menu DC is reused.
+        ExcludeClipRect(target, (orig_r.right - sc(24)).max(orig_r.left), orig_r.top, orig_r.right, orig_r.bottom);
     }
     true
 }
@@ -464,6 +489,67 @@ mod tests {
             init_shell_popup(sub);
             assert_ne!(GetMenuItemInfoW(sub, 0, 1, &mut item), 0);
             assert_eq!((item.wID, item.fType, item.dwItemData), (21, MFT_STRING, 0));
+        }
+    }
+
+    #[test]
+    fn submenu_draw_paints_label_and_keeps_label_area_unclipped() {
+        unsafe {
+            let m = CreatePopupMenu();
+            let sub = CreatePopupMenu();
+            submenu(m, "\u{E890}", "View", sub);
+            let mut mi = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_DATA,
+                ..Default::default()
+            };
+            assert_ne!(GetMenuItemInfoW(m, 0, 1, &mut mi), 0);
+
+            let (w, h) = (220, 34);
+            let screen = GetDC(ptr::null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let mut bmi = BITMAPINFO::default();
+            bmi.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            };
+            let mut bits = ptr::null_mut();
+            let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+            let old = SelectObject(dc, bmp);
+            let di = DRAWITEMSTRUCT {
+                CtlType: ODT_MENU,
+                itemID: 0,
+                itemAction: ODA_DRAWENTIRE,
+                itemState: 0,
+                hwndItem: m as HWND,
+                hDC: dc,
+                rcItem: RECT { left: 0, top: 0, right: w, bottom: h },
+                itemData: mi.dwItemData,
+                ..Default::default()
+            };
+            assert!(message(ptr::null_mut(), WM_DRAWITEM, &di as *const _ as LPARAM));
+            GdiFlush();
+            let bg = pal().bg;
+            let bg_bgr = ((bg & 0xFF) << 16) | (bg & 0xFF00) | ((bg >> 16) & 0xFF);
+            let px = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize);
+            let label_ink = (0..h).any(|y| (44..w - 30).any(|x| (px[(y * w + x) as usize] & 0x00FF_FFFF) != bg_bgr));
+            assert!(label_ink, "label area should contain painted text pixels");
+
+            let label_rc = RECT { left: sc(44), top: 0, right: w - sc(30), bottom: h };
+            let arrow_rc = RECT { left: w - sc(20), top: 0, right: w, bottom: h };
+            assert_ne!(RectVisible(dc, &label_rc), 0, "label area must stay unclipped after submenu draw");
+            assert_eq!(RectVisible(dc, &arrow_rc), 0, "submenu arrow slot must be excluded");
+
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            ReleaseDC(ptr::null_mut(), screen);
+            DestroyMenu(m);
+            ITEMS.with_borrow_mut(Vec::clear);
         }
     }
 }
